@@ -1,10 +1,16 @@
-<img src="assets/icon-256.png" alt="XR Window Panels" width="96" align="right">
+<p align="center">
+  <img src="assets/icon-256.png" alt="XR Window Panels" width="112">
+</p>
 
-# XR Window Panels
+<h1 align="center">XR Window Panels</h1>
 
 An OpenXR API layer that shows desktop windows as floating panels inside Direct3D 11 VR apps and games (iRacing, ACC, LMU, AMS2, DesktopXR...). It was made to bring telemetry and coaching overlays into VR, such as the throttle and brake traces of a reference lap.
 
 > 🇧🇷 [Versão em português](README.pt-BR.md)
+
+<p align="center">
+  <img src="assets/screenshot-en.png" alt="XR Window Panels control app" width="780">
+</p>
 
 ## Install
 

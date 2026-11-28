@@ -1,10 +1,16 @@
-<img src="assets/icon-256.png" alt="XR Window Panels" width="96" align="right">
+<p align="center">
+  <img src="assets/icon-256.png" alt="XR Window Panels" width="112">
+</p>
 
-# XR Window Panels
+<h1 align="center">XR Window Panels</h1>
 
 Camada (API layer) OpenXR que mostra janelas do Windows como painéis dentro de apps e jogos VR em Direct3D 11 (iRacing, ACC, LMU, AMS2, DesktopXR...). Feita para levar overlays de telemetria e coaching para dentro do VR, como as linhas de acelerador e freio de uma volta de referência.
 
 > 🇺🇸 [English version](README.md)
+
+<p align="center">
+  <img src="assets/screenshot-pt.png" alt="App de controle do XR Window Panels" width="780">
+</p>
 
 ## Instalar
 
