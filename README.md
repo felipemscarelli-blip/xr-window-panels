@@ -23,6 +23,7 @@ To remove it, use **`Uninstall.cmd`**. Your `config.ini` is kept.
 - **Panels**: add one panel per window.
 - **Window**: pick the window from the list. It is matched by "Title contains" and "Process". For windows whose title changes (such as Chrome tabs), clear the title and keep only the process.
 - **Show mouse cursor**: draws the mouse cursor when it is over the window. Off by default.
+- **Window type** (Any / Overlay / Normal window): for apps that have several windows with the same name, such as a settings window and an overlay (FlyLap, for example). The list shows each window's type and size (`· overlay 840x520`), and picking one fills this in automatically.
 - **The control app inside VR**: the first panel is the control app itself, already enabled with the cursor on, to your right. Use it to adjust everything without taking the headset off. Keep the app open behind the game (minimized, it goes to the tray and the window disappears).
 - **Position**: these buttons can be held down to repeat.
   - Recenter (this panel) and Recenter all
@@ -107,6 +108,6 @@ capture_test "Google Chrome" output.bmp
 
 ## Support
 
-XR Window Panels is free and open source. If it helps your racing and you'd like to support the project, any help is appreciated:
+XR Window Panels is free and open source. If it helps your racing and you'd like to support the project, any help is appreciated (the control app also has a **☕ Buy me a coffee** button):
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/felipescarelli)

@@ -52,6 +52,16 @@ namespace XRWindowPanels
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern int GetPrivateProfileString(string sec, string key, string def, StringBuilder ret, int size, string file);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern int GetPrivateProfileSectionNames(char[] buf, int size, string file);
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+        public struct RECT { public int Left, Top, Right, Bottom; }
+
+        // Same rule as the layer (src/capture.cpp): no title bar, or always on top.
+        public static bool IsOverlay(IntPtr h)
+        {
+            int style = GetWindowLong(h, -16), ex = GetWindowLong(h, -20);
+            return (style & 0x00C00000) != 0x00C00000 || (ex & 0x8) != 0;
+        }
     }
 
     // ------------------------------------------------------------------ Model
@@ -62,6 +72,7 @@ namespace XRWindowPanels
         public string Process = "";
         public bool Enabled = true;
         public bool ShowCursor;
+        public string WindowKind = "";  // "", "overlay" or "window"
         public float X = 0f, Y = -0.15f, Z = -0.7f, Yaw = 0f, Pitch = 0f, Width = 0.35f;
         public float Opacity = 1f, KeyTolerance = 0.1f;
         public bool UseWindowAlpha, ChromaKey;
@@ -148,6 +159,7 @@ namespace XRWindowPanels
                 p.Process = Read(sec, "Process", "");
                 p.Enabled = ReadB(sec, "Enabled", true);
                 p.ShowCursor = ReadB(sec, "ShowCursor", false);
+                p.WindowKind = Read(sec, "WindowKind", "").ToLowerInvariant();
                 p.X = ReadF(sec, "X", p.X); p.Y = ReadF(sec, "Y", p.Y); p.Z = ReadF(sec, "Z", p.Z);
                 p.Yaw = ReadF(sec, "Yaw", 0); p.Pitch = ReadF(sec, "Pitch", 0);
                 p.Width = ReadF(sec, "Width", p.Width);
@@ -184,6 +196,7 @@ namespace XRWindowPanels
                 sb.AppendLine("Process=" + p.Process);
                 sb.AppendLine("Enabled=" + (p.Enabled ? 1 : 0));
                 sb.AppendLine("ShowCursor=" + (p.ShowCursor ? 1 : 0));
+                sb.AppendLine("WindowKind=" + p.WindowKind);
                 sb.AppendLine("X=" + F(p.X));
                 sb.AppendLine("Y=" + F(p.Y));
                 sb.AppendLine("Z=" + F(p.Z));
@@ -303,7 +316,12 @@ namespace XRWindowPanels
     class WinItem
     {
         public string Title, Process;
-        public override string ToString() { return Title + "   [" + Process + "]"; }
+        public bool Overlay;
+        public int Width, Height;
+        public override string ToString()
+        {
+            return Title + "   [" + Process + "]   · " + (Overlay ? "overlay" : L.T("window", "janela")) + " " + Width + "x" + Height;
+        }
     }
 
     static class Windows
@@ -324,7 +342,10 @@ namespace XRWindowPanels
                 Native.GetWindowThreadProcessId(h, out pid);
                 string title = sb.ToString();
                 if (title == "Program Manager") return true;
-                list.Add(new WinItem { Title = title, Process = ProcessName(pid) });
+                Native.RECT r;
+                Native.GetWindowRect(h, out r);
+                list.Add(new WinItem { Title = title, Process = ProcessName(pid), Overlay = Native.IsOverlay(h),
+                                       Width = r.Right - r.Left, Height = r.Bottom - r.Top });
                 return true;
             }, IntPtr.Zero);
             list.Sort(delegate (WinItem a, WinItem b) { return string.Compare(a.Title, b.Title, StringComparison.CurrentCultureIgnoreCase); });
@@ -380,6 +401,7 @@ namespace XRWindowPanels
         ComboBox _windows, _step;
         TextBox _title, _process;
         CheckBox _enabled, _cursor, _chroma, _alpha, _saveRecenter;
+        ComboBox _kind;
         Label _panelStatus, _pose, _opacityLabel, _game;
         TrackBar _opacity, _tolerance;
         NumericUpDown _fps;
@@ -436,7 +458,7 @@ namespace XRWindowPanels
             Icon = AppIcon;
             Font = new Font("Segoe UI", 9f);
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(760, 545);
+            ClientSize = new Size(760, 575);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -448,6 +470,7 @@ namespace XRWindowPanels
             _loading = false;
             RefreshPanelList(null);
             RefreshWindows();
+            Shown += delegate { RefreshWindows(); };  // our own window only exists in the list once shown
 
             // Keyboard / wheel shortcuts
             _bindings = new BindingStore(System.IO.Path.GetDirectoryName(_cfg.Path));
@@ -578,10 +601,19 @@ namespace XRWindowPanels
             delBtn.Click += delegate { RemovePanel(); };
             var keysBtn = Add(this, new Button { Text = L.T("⌨  Shortcuts...", "⌨  Atalhos...") }, 12, 480, 172, 28);
             keysBtn.Click += delegate { OpenBindings(); };
+            var coffee = Add(this, new Button { Text = "☕  Buy me a coffee", BackColor = Color.FromArgb(255, 221, 0), ForeColor = Color.Black, FlatStyle = FlatStyle.Flat }, 12, 514, 172, 28);
+            coffee.FlatAppearance.BorderColor = Color.FromArgb(225, 185, 0);
+            new ToolTip().SetToolTip(coffee, L.T("Support the project (opens buymeacoffee.com)", "Apoie o projeto (abre buymeacoffee.com)"));
+            coffee.Click += delegate
+            {
+                try { System.Diagnostics.Process.Start("https://buymeacoffee.com/felipescarelli"); }
+                catch (Exception) { }
+            };
 
             // Window
-            var gWin = Add(this, new GroupBox { Text = L.T("Window", "Janela") }, 196, 6, 552, 124);
+            var gWin = Add(this, new GroupBox { Text = L.T("Window", "Janela") }, 196, 6, 552, 154);
             _windows = Add(gWin, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 12, 22, 420, 24);
+            _windows.DropDownWidth = 560;  // entries carry the window type and size
             _windows.SelectionChangeCommitted += delegate { PickWindow(); };
             var refresh = Add(gWin, new Button { Text = L.T("Refresh list", "Atualizar lista") }, 440, 21, 100, 26);
             refresh.Click += delegate { RefreshWindows(); };
@@ -599,10 +631,16 @@ namespace XRWindowPanels
             _cursor.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.ShowCursor = _cursor.Checked; }); };
             _enabled.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.Enabled = _enabled.Checked; }); };
             _panelStatus = AddLabel(gWin, "", 272, 93, 268);
-            _panelControls.AddRange(new Control[] { _windows, _title, _process, _enabled, _cursor });
+            AddLabel(gWin, L.T("Window type:", "Tipo de janela:"), 12, 124, 90);
+            _kind = Add(gWin, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 104, 120, 140, 24);
+            _kind.Items.AddRange(new object[] { L.T("Any", "Qualquer"), "Overlay", L.T("Normal window", "Janela normal") });
+            _kind.SelectedIndexChanged += delegate { Edit(delegate (PanelData p) { p.WindowKind = KindValue(_kind.SelectedIndex); }); };
+            var kindHint = AddLabel(gWin, L.T("For apps with several windows of the same name", "Para apps com várias janelas de mesmo nome"), 252, 124, 288);
+            kindHint.ForeColor = SystemColors.GrayText;
+            _panelControls.AddRange(new Control[] { _windows, _title, _process, _enabled, _cursor, _kind });
 
             // Position
-            var gPos = Add(this, new GroupBox { Text = L.T("Position (hold a button to repeat)", "Posição (segure o botão para repetir)") }, 196, 134, 552, 236);
+            var gPos = Add(this, new GroupBox { Text = L.T("Position (hold a button to repeat)", "Posição (segure o botão para repetir)") }, 196, 164, 552, 236);
             var recenter = Add(gPos, new Button { Text = L.T("Recenter", "Recentralizar") }, 12, 22, 120, 30);
             recenter.Click += delegate { RunAction("recenter"); };
             _panelControls.Add(recenter);
@@ -650,7 +688,7 @@ namespace XRWindowPanels
             };
 
             // Appearance
-            var gLook = Add(this, new GroupBox { Text = L.T("Appearance and performance", "Aparência e desempenho") }, 196, 374, 552, 130);
+            var gLook = Add(this, new GroupBox { Text = L.T("Appearance and performance", "Aparência e desempenho") }, 196, 404, 552, 130);
             AddLabel(gLook, L.T("Opacity", "Opacidade"), 12, 28, 70);
             _opacity = Add(gLook, new TrackBar { Minimum = 10, Maximum = 100, TickFrequency = 10 }, 82, 20, 170, 40);
             _opacityLabel = AddLabel(gLook, "", 254, 28, 45);
@@ -676,13 +714,13 @@ namespace XRWindowPanels
             _panelControls.AddRange(new Control[] { _opacity, _fps, _chroma, _color, _tolerance, _alpha });
 
             // Footer
-            _game = AddLabel(this, "", 12, 516, 480);
+            _game = AddLabel(this, "", 12, 546, 480);
             _game.Height = 20;
-            var version = AddLabel(this, "v" + AppVersion.Text, 496, 516, 76);
+            var version = AddLabel(this, "v" + AppVersion.Text, 496, 546, 76);
             version.TextAlign = ContentAlignment.TopRight;
             version.ForeColor = SystemColors.GrayText;
             version.Height = 20;
-            var autostart = Add(this, new CheckBox { Text = L.T("Start with Windows", "Iniciar com o Windows"), Checked = AutoStart.Enabled }, 580, 513, 168, 24);
+            var autostart = Add(this, new CheckBox { Text = L.T("Start with Windows", "Iniciar com o Windows"), Checked = AutoStart.Enabled }, 580, 543, 168, 24);
             new ToolTip().SetToolTip(autostart, L.T("Opens the app minimized to the tray when you sign in to Windows, so shortcuts work right away.", "Abre o app minimizado na bandeja ao entrar no Windows, para os atalhos já funcionarem."));
             autostart.CheckedChanged += delegate
             {
@@ -714,6 +752,7 @@ namespace XRWindowPanels
             _process.Text = p.Process;
             _enabled.Checked = p.Enabled;
             _cursor.Checked = p.ShowCursor;
+            _kind.SelectedIndex = KindIndex(p.WindowKind);
             _opacity.Value = Clamp((int)Math.Round(p.Opacity * 100), 10, 100);
             _opacityLabel.Text = _opacity.Value + "%";
             _fps.Value = Clamp(p.MaxFps, 5, 90);
@@ -803,10 +842,24 @@ namespace XRWindowPanels
         {
             var w = _windows.SelectedItem as WinItem;
             if (w == null) return;
+            // Only pin the window type when another window with the same name and process exists.
+            string kind = "";
+            foreach (object o in _windows.Items)
+            {
+                var x = o as WinItem;
+                if (x != w && x.Title == w.Title && x.Process == w.Process && x.Overlay != w.Overlay)
+                    kind = w.Overlay ? "overlay" : "window";
+            }
             _title.Text = w.Title;
             _process.Text = w.Process == "?" ? "" : w.Process;
-            TargetEdited();
+            _loading = true;
+            _kind.SelectedIndex = KindIndex(kind);
+            _loading = false;
+            Edit(delegate (PanelData p) { p.Window = _title.Text.Trim(); p.Process = _process.Text.Trim(); p.WindowKind = kind; });
         }
+
+        static int KindIndex(string kind) { return kind == "overlay" ? 1 : (kind == "window" ? 2 : 0); }
+        static string KindValue(int index) { return index == 1 ? "overlay" : (index == 2 ? "window" : ""); }
 
         void PickColor()
         {

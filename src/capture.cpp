@@ -114,7 +114,13 @@ std::vector<WindowInfo> ListWindows() {
   return out;
 }
 
-HWND FindWindowMatch(const std::wstring& titleSubstring, const std::wstring& processName) {
+bool IsOverlayWindow(HWND h) {
+  const LONG style = GetWindowLongW(h, GWL_STYLE);
+  const LONG ex = GetWindowLongW(h, GWL_EXSTYLE);
+  return (style & WS_CAPTION) != WS_CAPTION || (ex & WS_EX_TOPMOST) != 0;
+}
+
+HWND FindWindowMatch(const std::wstring& titleSubstring, const std::wstring& processName, int kind) {
   const std::wstring needle = Lower(titleSubstring);
   std::wstring proc = Lower(processName);
   if (!proc.empty() && proc.find(L'.') == std::wstring::npos) proc += L".exe";
@@ -125,6 +131,7 @@ HWND FindWindowMatch(const std::wstring& titleSubstring, const std::wstring& pro
     if (!needle.empty() && Lower(w.title).find(needle) == std::wstring::npos) continue;
     if (!proc.empty() && Lower(w.process) != proc) continue;
     if (IsIconic(w.hwnd)) continue;  // minimized windows deliver no frames
+    if (kind != kAnyWindow && IsOverlayWindow(w.hwnd) != (kind == kOverlayWindow)) continue;
     RECT r{};
     GetWindowRect(w.hwnd, &r);
     long long area = (long long)(r.right - r.left) * (r.bottom - r.top);
@@ -139,12 +146,13 @@ HWND FindWindowMatch(const std::wstring& titleSubstring, const std::wstring& pro
 // ---------------------------------------------------------------------------
 
 WindowCapture::WindowCapture(ID3D11Device* consumerDevice, std::wstring titleSubstring,
-                             std::wstring processName, int maxFps, bool showCursor)
+                             std::wstring processName, int maxFps, bool showCursor, int windowKind)
     : m(std::make_unique<Impl>()),
       m_title(std::move(titleSubstring)),
       m_process(std::move(processName)),
       m_maxFps(maxFps),
       m_showCursor(showCursor),
+      m_kind(windowKind),
       m_consumerDevice(consumerDevice) {
   m_worker = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
 }
@@ -211,7 +219,7 @@ void WindowCapture::WorkerLoop(std::stop_token st) {
       if (st.stop_requested()) break;
     }
 
-    HWND h = FindWindowMatch(m_title, m_process);
+    HWND h = FindWindowMatch(m_title, m_process, m_kind);
     if (h && CreateOwnDevice()) {
       Session s;
       try {

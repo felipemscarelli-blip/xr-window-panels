@@ -115,15 +115,16 @@ int wmain(int argc, wchar_t** argv) {
       RECT r{};
       GetWindowRect(w.hwnd, &r);
       printf("  %-60s %ldx%ld%s\n", Narrow(w.title).c_str(), r.right - r.left, r.bottom - r.top,
-             IsIconic(w.hwnd) ? "  [minimizada]" : "");
+             IsIconic(w.hwnd) ? "  [minimized]" : (IsOverlayWindow(w.hwnd) ? "  [overlay]" : ""));
     }
-    if (argc < 2) printf("\nUsage: capture_test \"<title part>\" [out.bmp] [--chroma #RRGGBB]\n");
+    if (argc < 2) printf("\nUsage: capture_test \"<title part>\" [out.bmp] [--chroma #RRGGBB] [--kind overlay|window]\n");
     return 0;
   }
 
   std::wstring title = argv[1];
   std::wstring out = L"capture.bmp";
   BlitParams bp;
+  int kind = kAnyWindow;
   for (int i = 2; i < argc; ++i) {
     std::wstring a = argv[i];
     if (a == L"--chroma" && i + 1 < argc) {
@@ -133,6 +134,9 @@ int wmain(int argc, wchar_t** argv) {
       bp.keyColor[0] = ((rgb >> 16) & 0xFF) / 255.0f;
       bp.keyColor[1] = ((rgb >> 8) & 0xFF) / 255.0f;
       bp.keyColor[2] = (rgb & 0xFF) / 255.0f;
+    } else if (a == L"--kind" && i + 1 < argc) {
+      std::wstring k = argv[++i];
+      kind = k == L"overlay" ? kOverlayWindow : (k == L"window" ? kNormalWindow : kAnyWindow);
     } else if (a == L"--border" && i + 1 < argc) {
       bp.borderPx = _wtoi(argv[++i]);
     } else {
@@ -150,7 +154,7 @@ int wmain(int argc, wchar_t** argv) {
     return 1;
   }
 
-  WindowCapture cap(device.Get(), title, L"", 0);
+  WindowCapture cap(device.Get(), title, L"", 0, false, kind);
   bool got = false;
   for (int i = 0; i < 100 && !got; ++i) {  // up to ~5 s (search/start run on a worker thread)
     got = cap.Update();

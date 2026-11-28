@@ -23,6 +23,7 @@ Para remover, use **`Uninstall.cmd`**. O `config.ini` é mantido.
 - **Painéis**: adicione um painel por janela.
 - **Janela**: escolha a janela na lista. Ela é identificada por "Título contém" e "Processo". Para janelas cujo título muda (como as abas do Chrome), apague o título e deixe só o processo.
 - **Mostrar cursor do mouse**: desenha o cursor quando ele está sobre a janela. Desligado por padrão.
+- **Tipo de janela** (Qualquer / Overlay / Janela normal): para apps com várias janelas de mesmo nome, como uma janela de configuração e um overlay (o FlyLap, por exemplo). A lista mostra o tipo e o tamanho de cada janela (`· overlay 840x520`), e escolher uma já preenche isso sozinho.
 - **O app de controle dentro do VR**: o primeiro painel é o próprio app, já ativo e com o cursor ligado, à sua direita. Use-o para ajustar tudo sem tirar o headset. Deixe o app aberto atrás do jogo (minimizado, ele vai para a bandeja e a janela some).
 - **Posição**: estes botões podem ser segurados para repetir.
   - Recentralizar (este painel) e Recentralizar todos
@@ -107,6 +108,6 @@ capture_test "Google Chrome" saida.bmp
 
 ## Apoie
 
-O XR Window Panels é gratuito e de código aberto. Se ele ajuda nas suas corridas e você quiser apoiar o projeto, qualquer ajuda é bem-vinda:
+O XR Window Panels é gratuito e de código aberto. Se ele ajuda nas suas corridas e você quiser apoiar o projeto, qualquer ajuda é bem-vinda (o app de controle também tem um botão **☕ Buy me a coffee**):
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/felipescarelli)

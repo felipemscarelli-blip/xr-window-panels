@@ -21,8 +21,13 @@ struct WindowInfo {
   std::wstring process;  // executable file name, e.g. chrome.exe
 };
 std::vector<WindowInfo> ListWindows();
-// Largest non-minimized window matching both filters (empty filter = any).
-HWND FindWindowMatch(const std::wstring& titleSubstring, const std::wstring& processName);
+// Window kinds for apps with several windows of the same name (e.g. a settings window and an
+// overlay). Overlay = no title bar, or always on top.
+enum WindowKind { kAnyWindow = 0, kOverlayWindow = 1, kNormalWindow = 2 };
+bool IsOverlayWindow(HWND h);
+// Largest non-minimized window matching all filters (empty filter / kAnyWindow = any).
+HWND FindWindowMatch(const std::wstring& titleSubstring, const std::wstring& processName,
+                     int kind = kAnyWindow);
 
 // Captures one desktop window with Windows.Graphics.Capture.
 //
@@ -35,7 +40,7 @@ HWND FindWindowMatch(const std::wstring& titleSubstring, const std::wstring& pro
 class WindowCapture {
  public:
   WindowCapture(ID3D11Device* consumerDevice, std::wstring titleSubstring, std::wstring processName,
-                int maxFps, bool showCursor = false);
+                int maxFps, bool showCursor = false, int windowKind = kAnyWindow);
   ~WindowCapture();
   WindowCapture(const WindowCapture&) = delete;
   WindowCapture& operator=(const WindowCapture&) = delete;
@@ -71,6 +76,7 @@ class WindowCapture {
   const std::wstring m_process;
   std::atomic<int> m_maxFps;
   const bool m_showCursor;
+  const int m_kind;
 
   Microsoft::WRL::ComPtr<ID3D11Device> m_consumerDevice;
   Microsoft::WRL::ComPtr<ID3D11Device> m_ownDevice;
