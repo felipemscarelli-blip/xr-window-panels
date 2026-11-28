@@ -29,6 +29,16 @@ bool IsOverlayWindow(HWND h);
 HWND FindWindowMatch(const std::wstring& titleSubstring, const std::wstring& processName,
                      int kind = kAnyWindow);
 
+struct MonitorInfo {
+  HMONITOR handle;
+  std::wstring device;  // e.g. \\.\DISPLAY1
+  RECT rect;
+  bool primary;
+};
+std::vector<MonitorInfo> ListMonitors();
+// Monitor by device name (case-insensitive), or nullptr.
+HMONITOR FindMonitor(const std::wstring& device);
+
 // Captures one desktop window with Windows.Graphics.Capture.
 //
 // Performance design (the render thread must never stall):
@@ -40,7 +50,8 @@ HWND FindWindowMatch(const std::wstring& titleSubstring, const std::wstring& pro
 class WindowCapture {
  public:
   WindowCapture(ID3D11Device* consumerDevice, std::wstring titleSubstring, std::wstring processName,
-                int maxFps, bool showCursor = false, int windowKind = kAnyWindow);
+                int maxFps, bool showCursor = false, int windowKind = kAnyWindow,
+                std::wstring monitor = L"");  // monitor device name: capture that monitor instead of a window
   ~WindowCapture();
   WindowCapture(const WindowCapture&) = delete;
   WindowCapture& operator=(const WindowCapture&) = delete;
@@ -77,6 +88,7 @@ class WindowCapture {
   std::atomic<int> m_maxFps;
   const bool m_showCursor;
   const int m_kind;
+  const std::wstring m_monitor;
 
   Microsoft::WRL::ComPtr<ID3D11Device> m_consumerDevice;
   Microsoft::WRL::ComPtr<ID3D11Device> m_ownDevice;
@@ -85,6 +97,7 @@ class WindowCapture {
   // Render-thread state
   bool m_active = false;
   HWND m_hwnd = nullptr;
+  HMONITOR m_hmon = nullptr;
   int64_t m_lastCopy = 0, m_nextWindowCheck = 0, m_fpsWindowStart = 0;
   int m_fpsCount = 0, m_fps = 0;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> m_ownTex;

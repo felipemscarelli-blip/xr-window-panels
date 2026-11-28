@@ -24,6 +24,7 @@ Para remover, use **`Uninstall.cmd`**. O `config.ini` é mantido.
 - **Janela**: escolha a janela na lista. Ela é identificada por "Título contém" e "Processo". Para janelas cujo título muda (como as abas do Chrome), apague o título e deixe só o processo.
 - **Mostrar cursor do mouse**: desenha o cursor quando ele está sobre a janela. Desligado por padrão.
 - **Tipo de janela** (Qualquer / Overlay / Janela normal): para apps com várias janelas de mesmo nome, como uma janela de configuração e um overlay (o FlyLap, por exemplo). A lista mostra o tipo e o tamanho de cada janela (`· overlay 840x520`), e escolher uma já preenche isso sozinho.
+- **Monitor inteiro**: o topo da lista de janelas tem os seus monitores (`🖥 Monitor 1 · 3440x1440`). Escolher um espelha o monitor inteiro, começando com 15 atualizações/s. Tudo o que aparece nesse monitor vai para o VR, inclusive notificações, e se a janela de espelho do VR do jogo estiver nele você vê o VR dentro do VR.
 - **O app de controle dentro do VR**: o primeiro painel é o próprio app, já ativo e com o cursor ligado, à sua direita. Use-o para ajustar tudo sem tirar o headset. Deixe o app aberto atrás do jogo (minimizado, ele vai para a bandeja e a janela some).
 - **Posição**: estes botões podem ser segurados para repetir.
   - Recentralizar (este painel) e Recentralizar todos

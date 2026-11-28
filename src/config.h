@@ -21,6 +21,7 @@ struct PanelConfig {
   std::wstring windowTitle;  // case-insensitive substring of the window title (optional)
   std::wstring processName;  // executable name, e.g. "chrome.exe" (optional)
   bool enabled = true;
+  std::wstring monitor;      // monitor device name (e.g. \\.\DISPLAY1): captures the whole monitor
   int windowKind = 0;       // 0 any, 1 overlay (no title bar / always on top), 2 normal window
   bool showCursor = false;   // draw the mouse cursor when it is over the window
 
@@ -41,7 +42,8 @@ struct PanelConfig {
   SavedAnchor savedAnchor;  // from anchors.ini (written by the layer)
 
   bool SameTarget(const PanelConfig& o) const {
-    return windowTitle == o.windowTitle && processName == o.processName && windowKind == o.windowKind;
+    return windowTitle == o.windowTitle && processName == o.processName && windowKind == o.windowKind &&
+           monitor == o.monitor;
   }
   bool SameLook(const PanelConfig& o) const {
     return opacity == o.opacity && useWindowAlpha == o.useWindowAlpha && chromaKey == o.chromaKey &&

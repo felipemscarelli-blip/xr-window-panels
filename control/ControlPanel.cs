@@ -73,12 +73,22 @@ namespace XRWindowPanels
         public bool Enabled = true;
         public bool ShowCursor;
         public string WindowKind = "";  // "", "overlay" or "window"
+        public string Monitor = "";     // monitor device name: mirrors the whole monitor
         public float X = 0f, Y = -0.15f, Z = -0.7f, Yaw = 0f, Pitch = 0f, Width = 0.35f;
         public float Opacity = 1f, KeyTolerance = 0.1f;
         public bool UseWindowAlpha, ChromaKey;
         public string KeyColor = "#000000";
         public int MaxFps = 30;
         public int RecenterSeq;
+
+        public string DisplayName
+        {
+            get
+            {
+                if (Monitor.Length > 0) return Monitors.Label(Monitor);
+                return Window.Length > 0 ? Window : (Process.Length > 0 ? Process : L.T("(pick a window)", "(escolha uma janela)"));
+            }
+        }
 
         public override string ToString()
         {
@@ -160,6 +170,7 @@ namespace XRWindowPanels
                 p.Enabled = ReadB(sec, "Enabled", true);
                 p.ShowCursor = ReadB(sec, "ShowCursor", false);
                 p.WindowKind = Read(sec, "WindowKind", "").ToLowerInvariant();
+                p.Monitor = Read(sec, "Monitor", "");
                 p.X = ReadF(sec, "X", p.X); p.Y = ReadF(sec, "Y", p.Y); p.Z = ReadF(sec, "Z", p.Z);
                 p.Yaw = ReadF(sec, "Yaw", 0); p.Pitch = ReadF(sec, "Pitch", 0);
                 p.Width = ReadF(sec, "Width", p.Width);
@@ -197,6 +208,7 @@ namespace XRWindowPanels
                 sb.AppendLine("Enabled=" + (p.Enabled ? 1 : 0));
                 sb.AppendLine("ShowCursor=" + (p.ShowCursor ? 1 : 0));
                 sb.AppendLine("WindowKind=" + p.WindowKind);
+                sb.AppendLine("Monitor=" + p.Monitor);
                 sb.AppendLine("X=" + F(p.X));
                 sb.AppendLine("Y=" + F(p.Y));
                 sb.AppendLine("Z=" + F(p.Z));
@@ -318,9 +330,34 @@ namespace XRWindowPanels
         public string Title, Process;
         public bool Overlay;
         public int Width, Height;
+        public string Monitor;  // set for a whole-monitor entry
+        public bool Primary;
         public override string ToString()
         {
+            if (Monitor != null)
+                return "🖥  " + Title + "   · " + Width + "x" + Height + (Primary ? L.T("   · primary", "   · principal") : "");
             return Title + "   [" + Process + "]   · " + (Overlay ? "overlay" : L.T("window", "janela")) + " " + Width + "x" + Height;
+        }
+    }
+
+    static class Monitors
+    {
+        // "\\.\DISPLAY2" -> "Monitor 2"
+        public static string Label(string device)
+        {
+            int i = device.Length;
+            while (i > 0 && char.IsDigit(device[i - 1])) i--;
+            return "Monitor " + (i < device.Length ? device.Substring(i) : device);
+        }
+
+        public static List<WinItem> List()
+        {
+            var list = new List<WinItem>();
+            foreach (var sc in Screen.AllScreens)
+                list.Add(new WinItem { Title = Label(sc.DeviceName), Monitor = sc.DeviceName, Primary = sc.Primary,
+                                       Width = sc.Bounds.Width, Height = sc.Bounds.Height });
+            list.Sort(delegate (WinItem a, WinItem b) { return string.Compare(a.Title, b.Title, StringComparison.OrdinalIgnoreCase); });
+            return list;
         }
     }
 
@@ -366,30 +403,6 @@ namespace XRWindowPanels
         }
     }
 
-    // ------------------------------------------------------------------ Hold-to-repeat button
-    class RepeatButton : Button
-    {
-        readonly System.Windows.Forms.Timer _timer = new System.Windows.Forms.Timer();
-        public event EventHandler Step;
-
-        public RepeatButton()
-        {
-            _timer.Tick += delegate { _timer.Interval = 60; Fire(); };
-        }
-        void Fire() { if (Step != null) Step(this, EventArgs.Empty); }
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left) return;
-            Fire();
-            _timer.Interval = 400;
-            _timer.Start();
-        }
-        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _timer.Stop(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _timer.Stop(); }
-        protected override void Dispose(bool disposing) { if (disposing) _timer.Dispose(); base.Dispose(disposing); }
-    }
-
     // ------------------------------------------------------------------ Main form
     class MainForm : Form
     {
@@ -397,15 +410,19 @@ namespace XRWindowPanels
         readonly LayerLink _link = new LayerLink();
         bool _loading;
 
-        ListBox _list;
-        ComboBox _windows, _step;
+        PanelList _list;
+        ComboBox _windows;
+        Segmented _step, _kind;
         TextBox _title, _process;
-        CheckBox _enabled, _cursor, _chroma, _alpha, _saveRecenter;
-        ComboBox _kind;
-        Label _panelStatus, _pose, _opacityLabel, _game;
-        TrackBar _opacity, _tolerance;
+        Toggle _enabled, _cursor, _chroma, _alpha, _saveRecenter;
+        Label _name, _pose, _opacityLabel, _game;
+        Chip _chip;
+        FlatSlider _opacity, _tolerance;
         NumericUpDown _fps;
-        Button _color;
+        RoundButton _color;
+        RoundField _titleField, _processField;
+        bool _connected;
+        string _lastStatus = "";
         readonly List<Control> _panelControls = new List<Control>();
         readonly Dictionary<string, Action<PanelData, float>> _moves = new Dictionary<string, Action<PanelData, float>>();
         BindingStore _bindings;
@@ -458,7 +475,8 @@ namespace XRWindowPanels
             Icon = AppIcon;
             Font = new Font("Segoe UI", 9f);
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(760, 575);
+            ClientSize = new Size(780, 578);
+            DoubleBuffered = true;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -513,10 +531,22 @@ namespace XRWindowPanels
         {
             return Add(parent, new Label { Text = text, AutoSize = false }, x, y, w, 18);
         }
-        RepeatButton AddStep(Control parent, string id, string text, int x, int y, int w, Action<PanelData, float> apply)
+        Label Muted(Control parent, string text, int x, int y, int w)
         {
-            var b = Add(parent, new RepeatButton { Text = text }, x, y, w, 30);
-            if (text.Length == 1) b.Font = new Font("Segoe UI Symbol", 12f);  // arrow glyphs
+            var l = AddLabel(parent, text, x, y, w);
+            l.ForeColor = Theme.Muted;
+            return l;
+        }
+        Label Centered(Control parent, string text, int x, int y, int w)
+        {
+            var l = Muted(parent, text, x, y, w);
+            l.TextAlign = ContentAlignment.MiddleCenter;
+            return l;
+        }
+        RepeatButton AddStep(Control parent, string id, string text, int x, int y, int w, int h, Action<PanelData, float> apply)
+        {
+            var b = Add(parent, new RepeatButton { Text = text }, x, y, w, h);
+            if (text.Length == 1) b.Font = new Font("Segoe UI Symbol", 9f);  // arrow glyphs
             _moves[id] = apply;  // also reachable from shortcuts
             b.Step += delegate { RunAction(id); };
             _panelControls.Add(b);
@@ -586,99 +616,120 @@ namespace XRWindowPanels
 
         void BuildUi()
         {
-            // Panel list
-            AddLabel(this, L.T("Panels", "Painéis"), 12, 10, 170);
-            _list = Add(this, new ListBox { IntegralHeight = false }, 12, 30, 172, 410);
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Fg;
+            var tips = new ToolTip();
+            const int mx = 210, mw = 556;  // main column
+
+            // ---- Sidebar: panel list
+            var side = Add(this, new Panel { BackColor = Theme.Side }, 0, 0, 196, 544);
+            side.Paint += delegate (object s, PaintEventArgs e)
+            {
+                using (var p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, side.Width - 1, 0, side.Width - 1, side.Height);
+            };
+            var cap = AddLabel(side, L.T("PANELS", "PAINÉIS"), 12, 14, 170);
+            cap.ForeColor = Theme.Muted;
+            cap.Font = new Font(Font.FontFamily, 7.5f, FontStyle.Bold);
+            _list = Add(side, new PanelList { BackColor = Theme.Side, Describe = DescribePanel }, 8, 34, 179, 388);
             _list.SelectedIndexChanged += delegate
             {
                 if (_loading) return;
                 ShowPanel();
                 HighlightSelected();
             };
-            var addBtn = Add(this, new Button { Text = L.T("+ Add", "+ Adicionar") }, 12, 446, 84, 28);
+            var addBtn = Add(side, new RoundButton { Text = L.T("+ Add", "+ Adicionar"), Style = ButtonStyle.Accent }, 12, 430, 84, 30);
             addBtn.Click += delegate { AddPanel(); };
-            var delBtn = Add(this, new Button { Text = L.T("Remove", "Remover") }, 100, 446, 84, 28);
+            var delBtn = Add(side, new RoundButton { Text = L.T("Remove", "Remover") }, 100, 430, 84, 30);
             delBtn.Click += delegate { RemovePanel(); };
-            var keysBtn = Add(this, new Button { Text = L.T("⌨  Shortcuts...", "⌨  Atalhos...") }, 12, 480, 172, 28);
+            var keysBtn = Add(side, new RoundButton { Text = L.T("⌨  Shortcuts...", "⌨  Atalhos...") }, 12, 466, 172, 30);
             keysBtn.Click += delegate { OpenBindings(); };
-            var coffee = Add(this, new Button { Text = "☕  Buy me a coffee", BackColor = Color.FromArgb(255, 221, 0), ForeColor = Color.Black, FlatStyle = FlatStyle.Flat }, 12, 514, 172, 28);
-            coffee.FlatAppearance.BorderColor = Color.FromArgb(225, 185, 0);
-            new ToolTip().SetToolTip(coffee, L.T("Support the project (opens buymeacoffee.com)", "Apoie o projeto (abre buymeacoffee.com)"));
+            var coffee = Add(side, new RoundButton { Text = "☕  Buy me a coffee", Style = ButtonStyle.Coffee }, 12, 502, 172, 30);
+            tips.SetToolTip(coffee, L.T("Support the project (opens buymeacoffee.com)", "Apoie o projeto (abre buymeacoffee.com)"));
             coffee.Click += delegate
             {
                 try { System.Diagnostics.Process.Start("https://buymeacoffee.com/felipescarelli"); }
                 catch (Exception) { }
             };
 
-            // Window
-            var gWin = Add(this, new GroupBox { Text = L.T("Window", "Janela") }, 196, 6, 552, 154);
-            _windows = Add(gWin, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 12, 22, 420, 24);
-            _windows.DropDownWidth = 560;  // entries carry the window type and size
+            // ---- Header: panel name, status chip, enabled
+            _name = Add(this, new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 13f) }, mx - 2, 10, 10, 10);
+            _chip = Add(this, new Chip(), mx + 120, 15, 100, 22);
+            _enabled = Add(this, new Toggle { Text = L.T("Enabled", "Ativo") }, mx + mw - 112, 13, 112, 24);
+            _enabled.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.Enabled = _enabled.Checked; }); };
+
+            // ---- Window
+            var gWin = Add(this, new Card { Caption = L.T("Window", "Janela") }, mx, 46, mw, 150);
+            _windows = Add(gWin, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 12, 36, 494, 24);
+            _windows.DropDownWidth = 600;  // entries carry the window type and size
             _windows.SelectionChangeCommitted += delegate { PickWindow(); };
-            var refresh = Add(gWin, new Button { Text = L.T("Refresh list", "Atualizar lista") }, 440, 21, 100, 26);
+            var refresh = Add(gWin, new RoundButton { IconGlyph = "\uE72C" }, 514, 33, 30, 30);
+            tips.SetToolTip(refresh, L.T("Refresh the window list", "Atualizar a lista de janelas"));
             refresh.Click += delegate { RefreshWindows(); };
-            AddLabel(gWin, L.T("Title contains:", "Título contém:"), 12, 58, 95);
-            _title = Add(gWin, new TextBox(), 108, 55, 200, 24);
-            AddLabel(gWin, L.T("Process:", "Processo:"), 318, 58, 65);
-            _process = Add(gWin, new TextBox(), 386, 55, 154, 24);
+            Muted(gWin, L.T("Title contains", "Título contém"), 12, 75, 92);
+            _titleField = Add(gWin, new RoundField(), 104, 70, 230, 28);
+            _title = _titleField.Box;
+            Muted(gWin, L.T("Process", "Processo"), 344, 75, 58);
+            _processField = Add(gWin, new RoundField(), 404, 70, 140, 28);
+            _process = _processField.Box;
             foreach (var tb in new[] { _title, _process })
             {
                 tb.Leave += delegate { TargetEdited(); };
                 tb.KeyDown += delegate (object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { TargetEdited(); e.SuppressKeyPress = true; } };
             }
-            _enabled = Add(gWin, new CheckBox { Text = L.T("Enabled", "Ativo") }, 12, 90, 80, 22);
-            _cursor = Add(gWin, new CheckBox { Text = L.T("Show mouse cursor", "Mostrar cursor do mouse") }, 96, 90, 170, 22);
-            _cursor.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.ShowCursor = _cursor.Checked; }); };
-            _enabled.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.Enabled = _enabled.Checked; }); };
-            _panelStatus = AddLabel(gWin, "", 272, 93, 268);
-            AddLabel(gWin, L.T("Window type:", "Tipo de janela:"), 12, 124, 90);
-            _kind = Add(gWin, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 104, 120, 140, 24);
-            _kind.Items.AddRange(new object[] { L.T("Any", "Qualquer"), "Overlay", L.T("Normal window", "Janela normal") });
+            Muted(gWin, L.T("Window type", "Tipo de janela"), 12, 113, 92);
+            _kind = Add(gWin, new Segmented { Items = new[] { L.T("Any", "Qualquer"), "Overlay", L.T("Normal window", "Janela normal") } }, 104, 107, 250, 30);
+            _kind.Width = _kind.PreferredWidth();
             _kind.SelectedIndexChanged += delegate { Edit(delegate (PanelData p) { p.WindowKind = KindValue(_kind.SelectedIndex); }); };
-            var kindHint = AddLabel(gWin, L.T("For apps with several windows of the same name", "Para apps com várias janelas de mesmo nome"), 252, 124, 288);
-            kindHint.ForeColor = SystemColors.GrayText;
-            _panelControls.AddRange(new Control[] { _windows, _title, _process, _enabled, _cursor, _kind });
+            tips.SetToolTip(_kind, L.T("For apps with several windows of the same name (e.g. a settings window and an overlay)",
+                                       "Para apps com várias janelas de mesmo nome (ex.: janela de configuração e overlay)"));
+            _cursor = Add(gWin, new Toggle { Text = L.T("Show mouse cursor", "Mostrar o cursor") }, 364, 110, 180, 24);
+            _cursor.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.ShowCursor = _cursor.Checked; }); };
+            _panelControls.AddRange(new Control[] { _windows, _titleField, _processField, _enabled, _cursor, _kind });
+            tips.SetToolTip(_windows, L.T("Pick a window, or a whole monitor (🖥)", "Escolha uma janela, ou um monitor inteiro (🖥)"));
 
-            // Position
-            var gPos = Add(this, new GroupBox { Text = L.T("Position (hold a button to repeat)", "Posição (segure o botão para repetir)") }, 196, 164, 552, 236);
-            var recenter = Add(gPos, new Button { Text = L.T("Recenter", "Recentralizar") }, 12, 22, 120, 30);
-            recenter.Click += delegate { RunAction("recenter"); };
-            _panelControls.Add(recenter);
-            var recenterAll = Add(gPos, new Button { Text = L.T("Recenter all", "Recentralizar todos") }, 138, 22, 140, 30);
-            recenterAll.Click += delegate { RunAction("recenterAll"); };
-            var reset = Add(gPos, new Button { Text = L.T("Default position", "Posição padrão") }, 284, 22, 115, 30);
-            reset.Click += delegate { Edit(delegate (PanelData p) { p.X = 0; p.Y = -0.15f; p.Z = -0.7f; p.Yaw = 0; p.Pitch = 0; }); };
-            _panelControls.Add(reset);
-            AddLabel(gPos, L.T("Step:", "Passo:"), 410, 29, 42);
-            _step = Add(gPos, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 454, 26, 86, 24);
-            _step.Items.AddRange(new object[] { L.T("Fine", "Fino"), "Normal", L.T("Coarse", "Grosso") });
+            // ---- Position
+            var gPos = Add(this, new Card { Caption = L.T("Position", "Posição") }, mx, 204, mw, 190);
+            tips.SetToolTip(gPos, L.T("Hold a button to repeat", "Segure um botão para repetir"));
+            _step = Add(gPos, new Segmented { Items = new[] { L.T("Fine", "Fino"), "Normal", L.T("Coarse", "Grosso") } }, 0, 7, 180, 28);
+            _step.Width = _step.PreferredWidth();
+            _step.Left = mw - 12 - _step.Width;
             _step.SelectedIndex = 1;
+            var stepLabel = Muted(gPos, L.T("Step", "Passo"), _step.Left - 66, 12, 60);
+            stepLabel.TextAlign = ContentAlignment.MiddleRight;
 
             const float move = 0.01f, size = 0.01f, dist = 0.02f, tilt = 2f;
-            AddLabel(gPos, L.T("Move", "Mover"), 12, 62, 120);
-            AddStep(gPos, "up", "▲", 52, 82, 40, delegate (PanelData p, float k) { p.Y += move * k; });
-            AddStep(gPos, "left", "◀", 10, 114, 40, delegate (PanelData p, float k) { p.X -= move * k; });
-            AddStep(gPos, "right", "▶", 94, 114, 40, delegate (PanelData p, float k) { p.X += move * k; });
-            AddStep(gPos, "down", "▼", 52, 146, 40, delegate (PanelData p, float k) { p.Y -= move * k; });
+            Centered(gPos, L.T("Move", "Mover"), 12, 40, 108);
+            AddStep(gPos, "up", "▲", 49, 60, 34, 26, delegate (PanelData p, float k) { p.Y += move * k; });
+            AddStep(gPos, "left", "◀", 12, 89, 34, 26, delegate (PanelData p, float k) { p.X -= move * k; });
+            AddStep(gPos, "right", "▶", 86, 89, 34, 26, delegate (PanelData p, float k) { p.X += move * k; });
+            AddStep(gPos, "down", "▼", 49, 118, 34, 26, delegate (PanelData p, float k) { p.Y -= move * k; });
 
-            AddLabel(gPos, L.T("Size", "Tamanho"), 160, 62, 100);
-            AddStep(gPos, "bigger", L.T("Bigger", "Maior"), 160, 82, 95, delegate (PanelData p, float k) { p.Width += size * k; });
-            AddStep(gPos, "smaller", L.T("Smaller", "Menor"), 160, 116, 95, delegate (PanelData p, float k) { p.Width = Math.Max(0.05f, p.Width - size * k); });
+            Centered(gPos, L.T("Size", "Tamanho"), 134, 40, 74);
+            AddStep(gPos, "bigger", L.T("+ Bigger", "+ Maior"), 134, 64, 74, 34, delegate (PanelData p, float k) { p.Width += size * k; });
+            AddStep(gPos, "smaller", L.T("− Smaller", "− Menor"), 134, 102, 74, 34, delegate (PanelData p, float k) { p.Width = Math.Max(0.05f, p.Width - size * k); });
 
-            AddLabel(gPos, L.T("Distance", "Distância"), 270, 62, 100);
-            AddStep(gPos, "nearer", L.T("Nearer", "Mais perto"), 270, 82, 95, delegate (PanelData p, float k) { p.Z = Math.Min(-0.1f, p.Z + dist * k); });
-            AddStep(gPos, "further", L.T("Further", "Mais longe"), 270, 116, 95, delegate (PanelData p, float k) { p.Z -= dist * k; });
+            Centered(gPos, L.T("Distance", "Distância"), 218, 40, 74);
+            AddStep(gPos, "nearer", L.T("Nearer", "Mais perto"), 218, 64, 74, 34, delegate (PanelData p, float k) { p.Z = Math.Min(-0.1f, p.Z + dist * k); });
+            AddStep(gPos, "further", L.T("Further", "Mais longe"), 218, 102, 74, 34, delegate (PanelData p, float k) { p.Z -= dist * k; });
 
-            AddLabel(gPos, L.T("Tilt / turn", "Inclinar / girar"), 386, 62, 150);
-            AddStep(gPos, "tiltUp", "▲", 428, 82, 40, delegate (PanelData p, float k) { p.Pitch -= tilt * k; });
-            AddStep(gPos, "turnLeft", "◀", 386, 114, 40, delegate (PanelData p, float k) { p.Yaw -= tilt * k; });
-            AddStep(gPos, "turnRight", "▶", 470, 114, 40, delegate (PanelData p, float k) { p.Yaw += tilt * k; });
-            AddStep(gPos, "tiltDown", "▼", 428, 146, 40, delegate (PanelData p, float k) { p.Pitch += tilt * k; });
+            Centered(gPos, L.T("Tilt / turn", "Inclinar / girar"), 300, 40, 120);
+            AddStep(gPos, "tiltUp", "▲", 343, 60, 34, 26, delegate (PanelData p, float k) { p.Pitch -= tilt * k; });
+            AddStep(gPos, "turnLeft", "↺", 306, 89, 34, 26, delegate (PanelData p, float k) { p.Yaw -= tilt * k; });
+            AddStep(gPos, "turnRight", "↻", 380, 89, 34, 26, delegate (PanelData p, float k) { p.Yaw += tilt * k; });
+            AddStep(gPos, "tiltDown", "▼", 343, 118, 34, 26, delegate (PanelData p, float k) { p.Pitch += tilt * k; });
 
-            _pose = AddLabel(gPos, "", 12, 184, 528);
-            _pose.ForeColor = SystemColors.GrayText;
-            _saveRecenter = Add(gPos, new CheckBox { Text = L.T("Remember the recentered position next time the game starts", "Lembrar posição recentralizada na próxima vez que abrir o jogo") }, 12, 204, 528, 24);
-            new ToolTip().SetToolTip(_saveRecenter,
+            var recenter = Add(gPos, new RoundButton { Text = L.T("Recenter", "Recentralizar"), Style = ButtonStyle.Accent }, 426, 40, 118, 30);
+            recenter.Click += delegate { RunAction("recenter"); };
+            var recenterAll = Add(gPos, new RoundButton { Text = L.T("Recenter all", "Recentralizar todos") }, 426, 76, 118, 30);
+            recenterAll.Click += delegate { RunAction("recenterAll"); };
+            var reset = Add(gPos, new RoundButton { Text = L.T("Reset", "Posição padrão") }, 426, 112, 118, 30);
+            tips.SetToolTip(reset, L.T("Back to the default position", "Volta para a posição padrão"));
+            reset.Click += delegate { Edit(delegate (PanelData p) { p.X = 0; p.Y = -0.15f; p.Z = -0.7f; p.Yaw = 0; p.Pitch = 0; }); };
+            _panelControls.AddRange(new Control[] { recenter, reset });
+
+            _pose = Add(gPos, new Label { Font = new Font("Segoe UI", 8.25f), ForeColor = Theme.Muted }, 12, 159, 348, 18);
+            _saveRecenter = Add(gPos, new Toggle { Text = L.T("Remember recenter", "Lembrar recentralização") }, 362, 155, 182, 24);
+            tips.SetToolTip(_saveRecenter,
                 L.T("On: recentering saves the position, and panels come back to the same spot next session.\nOff: recentering only lasts while the game is running.", "Ligado: ao recentralizar, a posição é salva e os painéis voltam ao mesmo lugar na próxima sessão.\nDesligado: a recentralização vale só enquanto o jogo estiver aberto."));
             _saveRecenter.CheckedChanged += delegate
             {
@@ -687,47 +738,90 @@ namespace XRWindowPanels
                 Save();
             };
 
-            // Appearance
-            var gLook = Add(this, new GroupBox { Text = L.T("Appearance and performance", "Aparência e desempenho") }, 196, 404, 552, 130);
-            AddLabel(gLook, L.T("Opacity", "Opacidade"), 12, 28, 70);
-            _opacity = Add(gLook, new TrackBar { Minimum = 10, Maximum = 100, TickFrequency = 10 }, 82, 20, 170, 40);
-            _opacityLabel = AddLabel(gLook, "", 254, 28, 45);
+            // ---- Appearance
+            var gLook = Add(this, new Card { Caption = L.T("Appearance", "Aparência") }, mx, 402, mw, 128);
+            Muted(gLook, L.T("Opacity", "Opacidade"), 12, 39, 72);
+            _opacity = Add(gLook, new FlatSlider { Minimum = 10, Maximum = 100 }, 86, 35, 250, 24);
+            _opacityLabel = Add(gLook, new Label { TextAlign = ContentAlignment.MiddleRight }, 338, 37, 44, 20);
             _opacity.ValueChanged += delegate
             {
                 _opacityLabel.Text = _opacity.Value + "%";
                 Edit(delegate (PanelData p) { p.Opacity = _opacity.Value / 100f; });
             };
-            AddLabel(gLook, L.T("Updates/s", "Atualizações/s"), 312, 28, 95);
-            _fps = Add(gLook, new NumericUpDown { Minimum = 5, Maximum = 90, Increment = 5 }, 410, 25, 60, 24);
+            var fpsLabel = Muted(gLook, L.T("Updates/s", "Atualizações/s"), 386, 39, 92);
+            fpsLabel.TextAlign = ContentAlignment.MiddleRight;
+            _fps = Add(gLook, new NumericUpDown { Minimum = 5, Maximum = 90, Increment = 5, BorderStyle = BorderStyle.FixedSingle }, 484, 36, 60, 24);
             _fps.ValueChanged += delegate { Edit(delegate (PanelData p) { p.MaxFps = (int)_fps.Value; }); };
-            new ToolTip().SetToolTip(_fps, L.T("How many times per second the panel image is refreshed. Lower = lighter on the game.", "Quantas vezes por segundo a imagem do painel é atualizada. Menos = mais leve para o jogo."));
+            tips.SetToolTip(_fps, L.T("How many times per second the panel image is refreshed. Lower = lighter on the game.", "Quantas vezes por segundo a imagem do painel é atualizada. Menos = mais leve para o jogo."));
 
-            _chroma = Add(gLook, new CheckBox { Text = L.T("Chroma key", "Remover cor de fundo") }, 12, 66, 150, 22);
+            _chroma = Add(gLook, new Toggle { Text = L.T("Chroma key", "Remover fundo") }, 12, 66, 172, 24);
             _chroma.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.ChromaKey = _chroma.Checked; }); };
-            _color = Add(gLook, new Button { FlatStyle = FlatStyle.Flat }, 166, 64, 40, 24);
+            _color = Add(gLook, new RoundButton { Style = ButtonStyle.Swatch }, 188, 67, 30, 22);
+            tips.SetToolTip(_color, L.T("Color to remove", "Cor a remover"));
             _color.Click += delegate { PickColor(); };
-            AddLabel(gLook, L.T("Tolerance", "Tolerância"), 222, 68, 70);
-            _tolerance = Add(gLook, new TrackBar { Minimum = 1, Maximum = 60, TickFrequency = 5 }, 292, 60, 180, 40);
+            Muted(gLook, L.T("Tolerance", "Tolerância"), 232, 69, 68);
+            _tolerance = Add(gLook, new FlatSlider { Minimum = 1, Maximum = 60 }, 302, 66, 180, 24);
             _tolerance.ValueChanged += delegate { Edit(delegate (PanelData p) { p.KeyTolerance = _tolerance.Value / 100f; }); };
-            _alpha = Add(gLook, new CheckBox { Text = L.T("Use the window's own transparency", "Usar transparência da própria janela") }, 12, 96, 260, 22);
+            _alpha = Add(gLook, new Toggle { Text = L.T("Use the window's own transparency", "Usar transparência da própria janela") }, 12, 96, 320, 24);
             _alpha.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.UseWindowAlpha = _alpha.Checked; }); };
             _panelControls.AddRange(new Control[] { _opacity, _fps, _chroma, _color, _tolerance, _alpha });
 
-            // Footer
-            _game = AddLabel(this, "", 12, 546, 480);
-            _game.Height = 20;
-            var version = AddLabel(this, "v" + AppVersion.Text, 496, 546, 76);
-            version.TextAlign = ContentAlignment.TopRight;
-            version.ForeColor = SystemColors.GrayText;
-            version.Height = 20;
-            var autostart = Add(this, new CheckBox { Text = L.T("Start with Windows", "Iniciar com o Windows"), Checked = AutoStart.Enabled }, 580, 543, 168, 24);
-            new ToolTip().SetToolTip(autostart, L.T("Opens the app minimized to the tray when you sign in to Windows, so shortcuts work right away.", "Abre o app minimizado na bandeja ao entrar no Windows, para os atalhos já funcionarem."));
+            // ---- Footer
+            var foot = Add(this, new Panel { BackColor = Theme.Side }, 0, 544, 780, 34);
+            foot.Paint += delegate (object s, PaintEventArgs e)
+            {
+                using (var p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, 0, 0, foot.Width, 0);
+            };
+            _game = Add(foot, new Label { Font = new Font(Font, FontStyle.Bold) }, 14, 9, 480, 18);
+            var version = Add(foot, new Label { Text = "v" + AppVersion.Text, ForeColor = Theme.Muted, TextAlign = ContentAlignment.MiddleRight }, 506, 8, 72, 18);
+            var autostart = Add(foot, new Toggle { Text = L.T("Start with Windows", "Iniciar com o Windows"), Checked = AutoStart.Enabled }, 588, 5, 186, 24);
+            tips.SetToolTip(autostart, L.T("Opens the app minimized to the tray when you sign in to Windows, so shortcuts work right away.", "Abre o app minimizado na bandeja ao entrar no Windows, para os atalhos já funcionarem."));
             autostart.CheckedChanged += delegate
             {
                 try { AutoStart.Enabled = autostart.Checked; }
                 catch (Exception ex) { _game.Text = L.T("Error: ", "Erro: ") + ex.Message; }
             };
             try { AutoStart.Refresh(); } catch (Exception) { }
+        }
+
+        // Sidebar row: name, status dot and a short detail line.
+        PanelRow DescribePanel(object o)
+        {
+            var p = (PanelData)o;
+            var row = new PanelRow { Name = p.DisplayName, Dot = DotKind.Idle };
+            if (!p.Enabled) { row.Dot = DotKind.Off; row.Detail = L.T("disabled", "desativado"); return row; }
+            int state, w, h, fps;
+            if (_connected && _link.PanelStatus(p.Section, out state, out w, out h, out fps))
+            {
+                switch (state)
+                {
+                    case 3: row.Dot = DotKind.Ok; row.Detail = (p.WindowKind == "overlay" ? "overlay · " : "") + w + "×" + h; break;
+                    case 1: row.Dot = DotKind.Wait; row.Detail = L.T("looking for the window…", "procurando a janela…"); break;
+                    case 2: row.Dot = DotKind.Wait; row.Detail = L.T("starting capture…", "iniciando captura…"); break;
+                    case 4: row.Detail = L.T("hidden (Ctrl+F12)", "escondido (Ctrl+F12)"); break;
+                    default: row.Detail = ""; break;
+                }
+                return row;
+            }
+            row.Detail = p.Monitor.Length > 0 ? L.T("whole monitor", "monitor inteiro")
+                       : (p.Process.Length > 0 ? p.Process : L.T("any process", "qualquer processo"));
+            return row;
+        }
+
+        // Header: panel name + status chip.
+        void UpdateHeader(PanelData p)
+        {
+            _name.Text = p != null ? p.DisplayName : L.T("No panel", "Nenhum painel");
+            _chip.Left = _name.Right + 8;
+            _chip.Visible = p != null;
+            if (p == null) return;
+            int state, w, h, fps;
+            if (!p.Enabled) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Disabled", "Desativado"); }
+            else if (!_connected) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Waiting for the game", "Aguardando o jogo"); }
+            else if (!_link.PanelStatus(p.Section, out state, out w, out h, out fps)) { _chip.Kind = ChipKind.Wait; _chip.Text = L.T("Starting…", "Iniciando…"); }
+            else if (state == 3) { _chip.Kind = ChipKind.Ok; _chip.Text = string.Format(L.T("● In VR · {0}×{1} · {2}/s", "● No VR · {0}×{1} · {2}/s"), w, h, fps); }
+            else if (state == 4) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Hidden (Ctrl+F12)", "Escondido (Ctrl+F12)"); }
+            else { _chip.Kind = ChipKind.Wait; _chip.Text = state == 2 ? L.T("Starting capture…", "Iniciando captura…") : L.T("Looking for the window…", "Procurando a janela…"); }
         }
 
         // ---------------- Data <-> UI
@@ -746,10 +840,12 @@ namespace XRWindowPanels
         {
             var p = Current;
             foreach (var c in _panelControls) c.Enabled = p != null;
-            if (p == null) { _pose.Text = L.T("Add a panel to get started.", "Adicione um painel para começar."); return; }
+            if (p == null) { _pose.Text = L.T("Add a panel to get started.", "Adicione um painel para começar."); UpdateHeader(null); return; }
             _loading = true;
-            _title.Text = p.Window;
-            _process.Text = p.Process;
+            bool monitor = p.Monitor.Length > 0;
+            _title.Text = monitor ? p.DisplayName : p.Window;
+            _process.Text = monitor ? p.Monitor : p.Process;
+            _titleField.Enabled = _processField.Enabled = _kind.Enabled = !monitor;
             _enabled.Checked = p.Enabled;
             _cursor.Checked = p.ShowCursor;
             _kind.SelectedIndex = KindIndex(p.WindowKind);
@@ -759,7 +855,7 @@ namespace XRWindowPanels
             _chroma.Checked = p.ChromaKey;
             _alpha.Checked = p.UseWindowAlpha;
             _tolerance.Value = Clamp((int)Math.Round(p.KeyTolerance * 100), 1, 60);
-            _color.BackColor = ParseColor(p.KeyColor);
+            _color.SwatchColor = ParseColor(p.KeyColor);
             _windows.SelectedIndex = -1;
             _loading = false;
             ShowPose(p);
@@ -769,7 +865,7 @@ namespace XRWindowPanels
         void ShowPose(PanelData p)
         {
             _pose.Text = string.Format(CultureInfo.InvariantCulture,
-                L.T("X {0:0.00}  Y {1:0.00}  Distance {2:0.00} m   |   Width {3:0.00} m   |   Tilt {4:0}°  Turn {5:0}°", "X {0:0.00}  Y {1:0.00}  Distância {2:0.00} m   |   Largura {3:0.00} m   |   Inclinação {4:0}°  Giro {5:0}°"),
+                L.T("X {0:0.00}  Y {1:0.00}  Dist {2:0.00} m  Width {3:0.00} m  Tilt {4:0}°  Turn {5:0}°", "X {0:0.00}  Y {1:0.00}  Dist {2:0.00} m  Larg {3:0.00} m  Incl {4:0}°  Giro {5:0}°"),
                 p.X, p.Y, -p.Z, p.Width, -p.Pitch, p.Yaw);
         }
 
@@ -788,6 +884,7 @@ namespace XRWindowPanels
         void Commit(PanelData p)
         {
             ShowPose(p);
+            UpdateHeader(p);
             Save();
             int i = _list.Items.IndexOf(p);
             if (i >= 0 && _list.Items[i].ToString() != p.ToString())
@@ -835,6 +932,7 @@ namespace XRWindowPanels
 
         void TargetEdited()
         {
+            if (Current != null && Current.Monitor.Length > 0) return;
             Edit(delegate (PanelData p) { p.Window = _title.Text.Trim(); p.Process = _process.Text.Trim(); });
         }
 
@@ -842,6 +940,16 @@ namespace XRWindowPanels
         {
             var w = _windows.SelectedItem as WinItem;
             if (w == null) return;
+            if (w.Monitor != null)
+            {
+                Edit(delegate (PanelData p)
+                {
+                    p.Monitor = w.Monitor; p.Window = ""; p.Process = ""; p.WindowKind = "";
+                    if (p.MaxFps == 30) p.MaxFps = 15;  // a whole monitor is a big copy: start lighter
+                });
+                ShowPanel();
+                return;
+            }
             // Only pin the window type when another window with the same name and process exists.
             string kind = "";
             foreach (object o in _windows.Items)
@@ -855,7 +963,8 @@ namespace XRWindowPanels
             _loading = true;
             _kind.SelectedIndex = KindIndex(kind);
             _loading = false;
-            Edit(delegate (PanelData p) { p.Window = _title.Text.Trim(); p.Process = _process.Text.Trim(); p.WindowKind = kind; });
+            Edit(delegate (PanelData p) { p.Monitor = ""; p.Window = _title.Text.Trim(); p.Process = _process.Text.Trim(); p.WindowKind = kind; });
+            ShowPanel();
         }
 
         static int KindIndex(string kind) { return kind == "overlay" ? 1 : (kind == "window" ? 2 : 0); }
@@ -868,7 +977,7 @@ namespace XRWindowPanels
             using (var dlg = new ColorDialog { Color = ParseColor(p.KeyColor), FullOpen = true })
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                _color.BackColor = dlg.Color;
+                _color.SwatchColor = dlg.Color;
                 Edit(delegate (PanelData d) { d.KeyColor = string.Format("#{0:X2}{1:X2}{2:X2}", dlg.Color.R, dlg.Color.G, dlg.Color.B); });
             }
         }
@@ -907,6 +1016,7 @@ namespace XRWindowPanels
         void RefreshWindows()
         {
             _windows.Items.Clear();
+            foreach (var m in Monitors.List()) _windows.Items.Add(m);
             foreach (var w in Windows.List()) _windows.Items.Add(w);
         }
 
@@ -914,25 +1024,24 @@ namespace XRWindowPanels
         void UpdateStatus()
         {
             string app;
-            bool connected = _link.Connected(out app);
-            _game.Text = connected
-                ? L.T("● Connected to game: ", "● Conectado ao jogo: ") + app + L.T("   (changes show up in VR instantly)", "   (alterações aparecem no VR na hora)")
-                : L.T("○ No VR game running the layer right now - changes are saved", "○ Nenhum jogo VR com a camada ativa no momento - as alterações ficam salvas");
-            _game.ForeColor = connected ? Color.ForestGreen : SystemColors.GrayText;
+            _connected = _link.Connected(out app);
+            _game.Text = _connected
+                ? L.T("● Connected · ", "● Conectado · ") + app
+                : L.T("○ No VR game running the layer - changes are saved", "○ Nenhum jogo VR com a camada ativa - as alterações ficam salvas");
+            _game.ForeColor = _connected ? Theme.Ok : Theme.Muted;
+            UpdateHeader(Current);
 
-            var p = Current;
-            if (p == null) { _panelStatus.Text = ""; return; }
-            int state, w, h, fps;
-            if (!connected || !_link.PanelStatus(p.Section, out state, out w, out h, out fps))
+            // Repaint the sidebar only when some panel's status changed (avoids flicker).
+            var sb = new StringBuilder(_connected ? "1" : "0");
+            foreach (var p in _cfg.Panels)
             {
-                _panelStatus.Text = "";
-                return;
+                int state, w, h, fps;
+                if (_connected && _link.PanelStatus(p.Section, out state, out w, out h, out fps))
+                    sb.Append('|').Append(state).Append(',').Append(w).Append('x').Append(h);
+                else sb.Append("|-");
             }
-            string[] names = L.Pt ? new[] { "desativado", "procurando a janela...", "iniciando captura...", "visível", "escondido (Ctrl+F12)" }
-                          : new[] { "disabled", "looking for the window...", "starting capture...", "visible", "hidden (Ctrl+F12)" };
-            string text = state >= 0 && state < names.Length ? names[state] : "?";
-            if (state >= 3) text += string.Format("  -  {0}x{1}, {2}/s", w, h, fps);
-            _panelStatus.Text = L.T("In VR: ", "No VR: ") + text;
+            string status = sb.ToString();
+            if (status != _lastStatus) { _lastStatus = status; _list.Invalidate(); }
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -952,9 +1061,13 @@ namespace XRWindowPanels
         static void Main(string[] args)
         {
             // One instance only (autostart + double-click would otherwise run two pollers).
+            // Per data folder: a test copy with XRWP_DATA_DIR can run next to the installed app.
+            string id = "Local\\XRWindowPanelsControl";
+            string dataDir = Environment.GetEnvironmentVariable("XRWP_DATA_DIR");
+            if (!string.IsNullOrEmpty(dataDir)) id += "_" + dataDir.ToLowerInvariant().GetHashCode().ToString("X8");
             bool created;
-            using (var mutex = new Mutex(true, "Local\\XRWindowPanelsControl", out created))
-            using (var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\XRWindowPanelsControl_Show"))
+            using (var mutex = new Mutex(true, id, out created))
+            using (var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, id + "_Show"))
             {
                 if (!created)
                 {

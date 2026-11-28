@@ -20,6 +20,7 @@ static const wchar_t kDefaultConfig[] =
     L"; Width    width in meters; MaxFps = capture updates per second\n"
     L"; ShowCursor  1 = draw the mouse cursor over the window\n"
     L"; WindowKind  overlay | window (optional): for apps with several windows of the same name\n"
+    L"; Monitor  monitor device name, e.g. \\\\.\\DISPLAY1: mirrors that whole monitor (Window/Process ignored)\n"
     L"\n"
     L"; Panel1 is the control app itself, so you can adjust everything from inside VR.\n"
     L"[Panel1]\n"
@@ -258,6 +259,7 @@ bool LoadConfig(const std::wstring& path, Config& cfg) {
     pc.keyTolerance = ini.GetFloat(sec, L"KeyTolerance", pc.keyTolerance);
     pc.maxFps = ini.GetInt(sec, L"MaxFps", 30);
     pc.showCursor = ini.GetBool(sec, L"ShowCursor", false);
+    pc.monitor = ini.Get(sec, L"Monitor");
     std::wstring kind = ini.Get(sec, L"WindowKind");
     pc.windowKind = _wcsicmp(kind.c_str(), L"overlay") == 0 ? 1 : (_wcsicmp(kind.c_str(), L"window") == 0 ? 2 : 0);
     pc.recenterSeq = ini.GetInt(sec, L"RecenterSeq", 0);

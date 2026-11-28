@@ -110,6 +110,10 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   if (argc < 2 || std::wstring(argv[1]) == L"--list") {
+    printf("Monitors:\n");
+    for (auto& m : ListMonitors())
+      printf("  %-20s %ldx%ld%s\n", Narrow(m.device).c_str(), m.rect.right - m.rect.left, m.rect.bottom - m.rect.top,
+             m.primary ? "  [primary]" : "");
     printf("Windows:\n");
     for (auto& w : ListWindows()) {
       RECT r{};
@@ -117,7 +121,7 @@ int wmain(int argc, wchar_t** argv) {
       printf("  %-60s %ldx%ld%s\n", Narrow(w.title).c_str(), r.right - r.left, r.bottom - r.top,
              IsIconic(w.hwnd) ? "  [minimized]" : (IsOverlayWindow(w.hwnd) ? "  [overlay]" : ""));
     }
-    if (argc < 2) printf("\nUsage: capture_test \"<title part>\" [out.bmp] [--chroma #RRGGBB] [--kind overlay|window]\n");
+    if (argc < 2) printf("\nUsage: capture_test \"<title part>\" [out.bmp] [--chroma #RRGGBB] [--kind overlay|window] [--monitor \\\\.\\DISPLAY1]\n");
     return 0;
   }
 
@@ -125,6 +129,7 @@ int wmain(int argc, wchar_t** argv) {
   std::wstring out = L"capture.bmp";
   BlitParams bp;
   int kind = kAnyWindow;
+  std::wstring monitor;
   for (int i = 2; i < argc; ++i) {
     std::wstring a = argv[i];
     if (a == L"--chroma" && i + 1 < argc) {
@@ -134,6 +139,8 @@ int wmain(int argc, wchar_t** argv) {
       bp.keyColor[0] = ((rgb >> 16) & 0xFF) / 255.0f;
       bp.keyColor[1] = ((rgb >> 8) & 0xFF) / 255.0f;
       bp.keyColor[2] = (rgb & 0xFF) / 255.0f;
+    } else if (a == L"--monitor" && i + 1 < argc) {
+      monitor = argv[++i];
     } else if (a == L"--kind" && i + 1 < argc) {
       std::wstring k = argv[++i];
       kind = k == L"overlay" ? kOverlayWindow : (k == L"window" ? kNormalWindow : kAnyWindow);
@@ -154,7 +161,7 @@ int wmain(int argc, wchar_t** argv) {
     return 1;
   }
 
-  WindowCapture cap(device.Get(), title, L"", 0, false, kind);
+  WindowCapture cap(device.Get(), title, L"", 0, false, kind, monitor);
   bool got = false;
   for (int i = 0; i < 100 && !got; ++i) {  // up to ~5 s (search/start run on a worker thread)
     got = cap.Update();

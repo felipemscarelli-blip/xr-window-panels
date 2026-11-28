@@ -422,7 +422,7 @@ static void ApplyConfig(SessionState& s, const Config& cfg) {
     panel->cfg = pc;
     if (pc.enabled && !panel->capture) {
       panel->capture = std::make_unique<WindowCapture>(s.device.Get(), pc.windowTitle, pc.processName,
-                                                       pc.maxFps, pc.showCursor, pc.windowKind);
+                                                       pc.maxFps, pc.showCursor, pc.windowKind, pc.monitor);
     }
     if (panel->capture) panel->capture->SetMaxFps(pc.maxFps);
     if (highlight) {

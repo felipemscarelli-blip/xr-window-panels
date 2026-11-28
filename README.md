@@ -24,6 +24,7 @@ To remove it, use **`Uninstall.cmd`**. Your `config.ini` is kept.
 - **Window**: pick the window from the list. It is matched by "Title contains" and "Process". For windows whose title changes (such as Chrome tabs), clear the title and keep only the process.
 - **Show mouse cursor**: draws the mouse cursor when it is over the window. Off by default.
 - **Window type** (Any / Overlay / Normal window): for apps that have several windows with the same name, such as a settings window and an overlay (FlyLap, for example). The list shows each window's type and size (`· overlay 840x520`), and picking one fills this in automatically.
+- **Whole monitor**: the top of the window list has your monitors (`🖥 Monitor 1 · 3440x1440`). Picking one mirrors that whole monitor, starting at 15 updates/s. Everything on that monitor shows up in VR, notifications included, and if the game's VR mirror window is on it you will see VR inside VR.
 - **The control app inside VR**: the first panel is the control app itself, already enabled with the cursor on, to your right. Use it to adjust everything without taking the headset off. Keep the app open behind the game (minimized, it goes to the tray and the window disappears).
 - **Position**: these buttons can be held down to repeat.
   - Recenter (this panel) and Recenter all

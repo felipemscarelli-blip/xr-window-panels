@@ -32,6 +32,7 @@ struct Session {
   wgc::GraphicsCaptureSession session{nullptr};
   winrt::Windows::Graphics::SizeInt32 poolSize{};
   HWND hwnd = nullptr;
+  HMONITOR hmon = nullptr;
 
   void Close() {
     try {
@@ -43,6 +44,7 @@ struct Session {
     pool = nullptr;
     item = nullptr;
     hwnd = nullptr;
+    hmon = nullptr;
   }
 };
 
@@ -120,6 +122,28 @@ bool IsOverlayWindow(HWND h) {
   return (style & WS_CAPTION) != WS_CAPTION || (ex & WS_EX_TOPMOST) != 0;
 }
 
+std::vector<MonitorInfo> ListMonitors() {
+  std::vector<MonitorInfo> out;
+  EnumDisplayMonitors(
+      nullptr, nullptr,
+      [](HMONITOR h, HDC, LPRECT, LPARAM lp) -> BOOL {
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(h, &mi))
+          reinterpret_cast<std::vector<MonitorInfo>*>(lp)->push_back(
+              {h, mi.szDevice, mi.rcMonitor, (mi.dwFlags & MONITORINFOF_PRIMARY) != 0});
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&out));
+  return out;
+}
+
+HMONITOR FindMonitor(const std::wstring& device) {
+  for (auto& m : ListMonitors())
+    if (_wcsicmp(m.device.c_str(), device.c_str()) == 0) return m.handle;
+  return nullptr;
+}
+
 HWND FindWindowMatch(const std::wstring& titleSubstring, const std::wstring& processName, int kind) {
   const std::wstring needle = Lower(titleSubstring);
   std::wstring proc = Lower(processName);
@@ -146,13 +170,15 @@ HWND FindWindowMatch(const std::wstring& titleSubstring, const std::wstring& pro
 // ---------------------------------------------------------------------------
 
 WindowCapture::WindowCapture(ID3D11Device* consumerDevice, std::wstring titleSubstring,
-                             std::wstring processName, int maxFps, bool showCursor, int windowKind)
+                             std::wstring processName, int maxFps, bool showCursor, int windowKind,
+                             std::wstring monitor)
     : m(std::make_unique<Impl>()),
       m_title(std::move(titleSubstring)),
       m_process(std::move(processName)),
       m_maxFps(maxFps),
       m_showCursor(showCursor),
       m_kind(windowKind),
+      m_monitor(std::move(monitor)),
       m_consumerDevice(consumerDevice) {
   m_worker = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
 }
@@ -219,14 +245,20 @@ void WindowCapture::WorkerLoop(std::stop_token st) {
       if (st.stop_requested()) break;
     }
 
-    HWND h = FindWindowMatch(m_title, m_process, m_kind);
-    if (h && CreateOwnDevice()) {
+    const bool wantMonitor = !m_monitor.empty();
+    HWND h = wantMonitor ? nullptr : FindWindowMatch(m_title, m_process, m_kind);
+    HMONITOR hm = wantMonitor ? FindMonitor(m_monitor) : nullptr;
+    if ((h || hm) && CreateOwnDevice()) {
       Session s;
       try {
         auto interop =
             winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-        winrt::check_hresult(interop->CreateForWindow(h, winrt::guid_of<wgc::GraphicsCaptureItem>(),
-                                                      winrt::put_abi(s.item)));
+        if (hm)
+          winrt::check_hresult(interop->CreateForMonitor(hm, winrt::guid_of<wgc::GraphicsCaptureItem>(),
+                                                         winrt::put_abi(s.item)));
+        else
+          winrt::check_hresult(interop->CreateForWindow(h, winrt::guid_of<wgc::GraphicsCaptureItem>(),
+                                                        winrt::put_abi(s.item)));
         s.poolSize = s.item.Size();
         s.pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(m->device, kPixelFormat, 2,
                                                                      s.poolSize);
@@ -235,10 +267,15 @@ void WindowCapture::WorkerLoop(std::stop_token st) {
         try { s.session.IsBorderRequired(false); } catch (...) {}  // yellow border (Win11)
         s.session.StartCapture();
         s.hwnd = h;
+        s.hmon = hm;
 
-        wchar_t title[256] = {};
-        GetWindowTextW(h, title, 256);
-        Log("Capturing \"%s\" (%dx%d)", Narrow(title).c_str(), s.poolSize.Width, s.poolSize.Height);
+        if (hm) {
+          Log("Capturing monitor %s (%dx%d)", Narrow(m_monitor).c_str(), s.poolSize.Width, s.poolSize.Height);
+        } else {
+          wchar_t title[256] = {};
+          GetWindowTextW(h, title, 256);
+          Log("Capturing \"%s\" (%dx%d)", Narrow(title).c_str(), s.poolSize.Width, s.poolSize.Height);
+        }
         loggedMissing = false;
 
         std::lock_guard lock(m_mutex);
@@ -252,6 +289,9 @@ void WindowCapture::WorkerLoop(std::stop_token st) {
             Narrow(std::wstring(e.message())).c_str());
         s.Close();
       }
+    } else if (!loggedMissing && wantMonitor) {
+      Log("Monitor %s not found yet", Narrow(m_monitor).c_str());
+      loggedMissing = true;
     } else if (!loggedMissing) {
       Log("Window not found yet (title \"%s\", process \"%s\")", Narrow(m_title).c_str(),
           Narrow(m_process).c_str());
@@ -276,6 +316,7 @@ void WindowCapture::CloseActive() {
   m->active.Close();
   m_active = false;
   m_hwnd = nullptr;
+  m_hmon = nullptr;
 }
 
 void WindowCapture::ReleaseTextures() {
@@ -345,6 +386,7 @@ bool WindowCapture::Update() {
       m->pending = Session{};
       m_hasPending = false;
       m_hwnd = m->active.hwnd;
+      m_hmon = m->active.hmon;
       m_active = true;
       m_nextWindowCheck = now + QpcFreq() / 2;
     }
@@ -354,8 +396,9 @@ bool WindowCapture::Update() {
   // Cheap liveness check, twice per second.
   if (now >= m_nextWindowCheck) {
     m_nextWindowCheck = now + QpcFreq() / 2;
-    if (!IsWindow(m_hwnd)) {
-      Log("Window closed - searching again");
+    const bool gone = m_hmon ? FindMonitor(m_monitor) != m_hmon : !IsWindow(m_hwnd);
+    if (gone) {
+      Log(m_hmon ? "Monitor changed - searching again" : "Window closed - searching again");
       m->held = nullptr;
       CloseActive();
       ReleaseTextures();

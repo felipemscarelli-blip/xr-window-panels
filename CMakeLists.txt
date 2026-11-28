@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # The version lives here only: it reaches the layer (XRWP_VERSION) and the control app (Version.cs).
-project(XRWindowPanels VERSION 0.6.0 LANGUAGES CXX)
+project(XRWindowPanels VERSION 0.7.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,7 +60,7 @@ add_custom_target(control_app ALL
           "/out:$<TARGET_FILE_DIR:XRWindowPanels>/XRWindowPanelsControl.exe"
           /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll
           /win32icon:assets\\icon.ico
-          control\\ControlPanel.cs control\\Input.cs "${VERSION_CS_NATIVE}"
+          control\\ControlPanel.cs control\\Input.cs control\\Ui.cs "${VERSION_CS_NATIVE}"
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
   DEPENDS XRWindowPanels
-  SOURCES control/ControlPanel.cs control/Input.cs)
+  SOURCES control/ControlPanel.cs control/Input.cs control/Ui.cs)
