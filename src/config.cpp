@@ -239,7 +239,8 @@ bool LoadConfig(const std::wstring& path, Config& cfg) {
     pc.section = sec;
     pc.windowTitle = ini.Get(sec, L"Window");
     pc.processName = ini.Get(sec, L"Process");
-    if (pc.windowTitle.empty() && pc.processName.empty()) continue;
+    pc.monitor = ini.Get(sec, L"Monitor");
+    if (pc.windowTitle.empty() && pc.processName.empty() && pc.monitor.empty()) continue;
     pc.enabled = ini.GetBool(sec, L"Enabled", true);
     pc.x = ini.GetFloat(sec, L"X", pc.x);
     pc.y = ini.GetFloat(sec, L"Y", pc.y);
@@ -259,7 +260,6 @@ bool LoadConfig(const std::wstring& path, Config& cfg) {
     pc.keyTolerance = ini.GetFloat(sec, L"KeyTolerance", pc.keyTolerance);
     pc.maxFps = ini.GetInt(sec, L"MaxFps", 30);
     pc.showCursor = ini.GetBool(sec, L"ShowCursor", false);
-    pc.monitor = ini.Get(sec, L"Monitor");
     std::wstring kind = ini.Get(sec, L"WindowKind");
     pc.windowKind = _wcsicmp(kind.c_str(), L"overlay") == 0 ? 1 : (_wcsicmp(kind.c_str(), L"window") == 0 ? 2 : 0);
     pc.recenterSeq = ini.GetInt(sec, L"RecenterSeq", 0);

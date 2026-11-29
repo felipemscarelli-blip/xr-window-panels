@@ -95,9 +95,9 @@ int wmain(int argc, wchar_t** argv) {
     printf("%s: RecenterAll=%d, %zu panel(s)\n", Narrow(ConfigPath()).c_str(), cfg.recenterAllSeq,
            cfg.panels.size());
     for (auto& p : cfg.panels) {
-      printf("  [%s] window=\"%s\" process=\"%s\" enabled=%d pos=(%.3f %.3f %.3f) yaw=%.1f pitch=%.1f "
+      printf("  [%s] window=\"%s\" process=\"%s\" monitor=\"%s\" enabled=%d pos=(%.3f %.3f %.3f) yaw=%.1f pitch=%.1f "
              "width=%.3f opacity=%.2f chroma=%d key=(%.2f %.2f %.2f) tol=%.2f fps=%d recenter=%d\n",
-             Narrow(p.section).c_str(), Narrow(p.windowTitle).c_str(), Narrow(p.processName).c_str(),
+             Narrow(p.section).c_str(), Narrow(p.windowTitle).c_str(), Narrow(p.processName).c_str(), Narrow(p.monitor).c_str(),
              p.enabled, p.x, p.y, p.z, p.yawDeg, p.pitchDeg, p.widthM, p.opacity, p.chromaKey,
              p.keyColor[0], p.keyColor[1], p.keyColor[2], p.keyTolerance, p.maxFps, p.recenterSeq);
       if (p.savedAnchor.valid) {

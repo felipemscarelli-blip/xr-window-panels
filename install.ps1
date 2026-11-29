@@ -33,6 +33,20 @@ try {
   }
 
   New-Item -ItemType Directory -Force $Dest | Out-Null
+
+  # An open control app locks its exe: close it (it is reopened at the end).
+  $installedExe = Join-Path $Dest 'XRWindowPanelsControl.exe'
+  $running = @(Get-Process XRWindowPanelsControl -ErrorAction SilentlyContinue |
+               Where-Object { $_.Path -and ($_.Path -ieq $installedExe) })
+  foreach ($p in $running) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(3000)) { $p.Kill() } }
+
+  # A running VR game keeps the layer DLL loaded and locked.
+  $dllDst = Join-Path $Dest 'XRWindowPanels.dll'
+  if (Test-Path $dllDst) {
+    try { [IO.File]::Open($dllDst, 'Open', 'ReadWrite', 'None').Close() }
+    catch { throw "XRWindowPanels.dll is in use. Close the VR game / DesktopXR and run the installer again." }
+  }
+
   Copy-Item (Join-Path $From 'XRWindowPanels.dll') $Dest -Force
   Copy-Item (Join-Path $From $manifestName) $Dest -Force
 
@@ -64,8 +78,12 @@ try {
     Remove-ItemProperty -Path $otherKey -Name $manifestPath -ErrorAction SilentlyContinue
   }
 
+  # Reopen the control app we closed, as a normal (non-elevated) process via Explorer
+  if ($running.Count -gt 0 -and (Test-Path $installedExe)) { Start-Process explorer.exe "`"$installedExe`"" }
+
   Write-Host ""
   Write-Host "OK - XR Window Panels installed" -ForegroundColor Green
+  if (Test-Path $installedExe) { Write-Host "  Version:  $((Get-Item $installedExe).VersionInfo.ProductVersion)" }
   Write-Host "  DLL:      $Dest"
   Write-Host "  Registry: $key"
   Write-Host "  Config:   $cfgDst"

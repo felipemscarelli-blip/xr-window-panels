@@ -489,6 +489,10 @@ namespace XRWindowPanels
             RefreshPanelList(null);
             RefreshWindows();
             Shown += delegate { RefreshWindows(); };  // our own window only exists in the list once shown
+            // Monitors added, removed or switched between extend/duplicate: update the list on its own
+            EventHandler displays = delegate { if (IsHandleCreated) BeginInvoke((MethodInvoker)RefreshWindows); };
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += displays;
+            FormClosed += delegate { Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= displays; };
 
             // Keyboard / wheel shortcuts
             _bindings = new BindingStore(System.IO.Path.GetDirectoryName(_cfg.Path));
