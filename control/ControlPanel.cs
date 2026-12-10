@@ -54,6 +54,13 @@ namespace XRWindowPanels
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+        public delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+        [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint evMin, uint evMax, IntPtr module, WinEventProc proc, uint pid, uint tid, uint flags);
+        [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
+        public const uint EVENT_SYSTEM_FOREGROUND = 3, WINEVENT_OUTOFCONTEXT = 0;
         public struct RECT { public int Left, Top, Right, Bottom; }
 
         // Same rule as the layer (src/capture.cpp): no title bar, or always on top.
@@ -92,8 +99,7 @@ namespace XRWindowPanels
 
         public override string ToString()
         {
-            string target = Window.Length > 0 ? Window : (Process.Length > 0 ? Process : L.T("(pick a window)", "(escolha uma janela)"));
-            return (Enabled ? "" : "[off] ") + target;
+            return (Enabled ? "" : "[off] ") + DisplayName;
         }
     }
 
@@ -103,6 +109,7 @@ namespace XRWindowPanels
         public readonly List<PanelData> Panels = new List<PanelData>();
         public int RecenterAll, ToggleAll, SelectSeq;
         public bool SaveRecenter;  // remember recenter positions across game sessions
+        public bool ReturnFocus;   // control app only: hand focus back to the game after the position buttons
         public string Selected;  // section highlighted in VR after SelectSeq changes
 
         public ConfigFile()
@@ -158,6 +165,7 @@ namespace XRWindowPanels
             ToggleAll = ReadI("Control", "ToggleAll", 0);
             SelectSeq = ReadI("Control", "SelectSeq", 0);
             SaveRecenter = ReadB("Control", "SaveRecenter", false);
+            ReturnFocus = ReadB("Control", "ReturnFocus", false);
             var buf = new char[32768];
             int n = Native.GetPrivateProfileSectionNames(buf, buf.Length, Path);
             foreach (string sec in new string(buf, 0, n).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries))
@@ -199,6 +207,7 @@ namespace XRWindowPanels
             sb.AppendLine("SelectSeq=" + SelectSeq);
             sb.AppendLine("Selected=" + (Selected ?? ""));
             sb.AppendLine("SaveRecenter=" + (SaveRecenter ? 1 : 0));
+            sb.AppendLine("ReturnFocus=" + (ReturnFocus ? 1 : 0));
             foreach (var p in Panels)
             {
                 sb.AppendLine();
@@ -414,7 +423,9 @@ namespace XRWindowPanels
         ComboBox _windows;
         Segmented _step, _kind;
         TextBox _title, _process;
-        Toggle _enabled, _cursor, _chroma, _alpha, _saveRecenter;
+        Toggle _enabled, _cursor, _chroma, _alpha, _saveRecenter, _returnFocus;
+        IntPtr _lastOtherWindow, _fgHook;           // last foreground window of another app (the game)
+        Native.WinEventProc _fgProc;                // kept alive: the hook calls it
         Label _name, _pose, _opacityLabel, _game;
         Chip _chip;
         FlatSlider _opacity, _tolerance;
@@ -475,7 +486,7 @@ namespace XRWindowPanels
             Icon = AppIcon;
             Font = new Font("Segoe UI", 9f);
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(780, 578);
+            ClientSize = new Size(780, 608);
             DoubleBuffered = true;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -485,7 +496,9 @@ namespace XRWindowPanels
             _cfg.Load();
             _loading = true;
             _saveRecenter.Checked = _cfg.SaveRecenter;
+            _returnFocus.Checked = _cfg.ReturnFocus;
             _loading = false;
+            WatchForeground();
             RefreshPanelList(null);
             RefreshWindows();
             Shown += delegate { RefreshWindows(); };  // our own window only exists in the list once shown
@@ -597,6 +610,40 @@ namespace XRWindowPanels
             Save();
         }
 
+        // Remember the last window of another app that had focus (normally the game).
+        void WatchForeground()
+        {
+            uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            _fgProc = delegate (IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+            {
+                if (hwnd == IntPtr.Zero) return;
+                uint pid;
+                Native.GetWindowThreadProcessId(hwnd, out pid);
+                if (pid == self) return;
+                var cls = new StringBuilder(64);
+                Native.GetClassName(hwnd, cls, cls.Capacity);
+                switch (cls.ToString())
+                {
+                    case "Progman": case "WorkerW": case "Shell_TrayWnd": case "Shell_SecondaryTrayWnd":
+                    case "NotifyIconOverflowWindow": case "TopLevelWindowForOverflowXamlIsland":
+                        return;  // desktop / taskbar / tray: not something to give focus back to
+                }
+                _lastOtherWindow = hwnd;
+            };
+            _fgHook = Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero,
+                                             _fgProc, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
+        }
+
+        // After a position button: hand focus back to the game, so overlays that hide while the
+        // game is in the background (e.g. Track Titan) stay visible. Optional: in a fullscreen game
+        // this sends the control app behind it.
+        void ReturnFocusToGame()
+        {
+            if (!_cfg.ReturnFocus || Form.ActiveForm != this) return;
+            if (_lastOtherWindow == IntPtr.Zero || !Native.IsWindow(_lastOtherWindow) || !Native.IsWindowVisible(_lastOtherWindow)) return;
+            Native.SetForegroundWindow(_lastOtherWindow);
+        }
+
         public void RestoreFromTray()
         {
             Show();
@@ -626,7 +673,7 @@ namespace XRWindowPanels
             const int mx = 210, mw = 556;  // main column
 
             // ---- Sidebar: panel list
-            var side = Add(this, new Panel { BackColor = Theme.Side }, 0, 0, 196, 544);
+            var side = Add(this, new Panel { BackColor = Theme.Side }, 0, 0, 196, 574);
             side.Paint += delegate (object s, PaintEventArgs e)
             {
                 using (var p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, side.Width - 1, 0, side.Width - 1, side.Height);
@@ -692,7 +739,7 @@ namespace XRWindowPanels
             tips.SetToolTip(_windows, L.T("Pick a window, or a whole monitor (🖥)", "Escolha uma janela, ou um monitor inteiro (🖥)"));
 
             // ---- Position
-            var gPos = Add(this, new Card { Caption = L.T("Position", "Posição") }, mx, 204, mw, 190);
+            var gPos = Add(this, new Card { Caption = L.T("Position", "Posição") }, mx, 204, mw, 220);
             tips.SetToolTip(gPos, L.T("Hold a button to repeat", "Segure um botão para repetir"));
             _step = Add(gPos, new Segmented { Items = new[] { L.T("Fine", "Fino"), "Normal", L.T("Coarse", "Grosso") } }, 0, 7, 180, 28);
             _step.Width = _step.PreferredWidth();
@@ -741,9 +788,28 @@ namespace XRWindowPanels
                 _cfg.SaveRecenter = _saveRecenter.Checked;
                 Save();
             };
+            _returnFocus = Add(gPos, new Toggle { Text = L.T("Give focus back to the game", "Devolver o foco ao jogo") }, 362, 185, 182, 24);
+            tips.SetToolTip(_returnFocus,
+                L.T("On: after using these buttons, the game gets focus back. Overlays that hide while the game is in the background (e.g. Track Titan) stay visible.\nIn a fullscreen game the control app goes behind it.",
+                    "Ligado: depois de usar estes botões, o foco volta para o jogo. Overlays que somem com o jogo em segundo plano (ex.: Track Titan) continuam visíveis.\nEm jogo de tela cheia, o app de controle vai para trás dele."));
+            _returnFocus.CheckedChanged += delegate
+            {
+                if (_loading) return;
+                _cfg.ReturnFocus = _returnFocus.Checked;
+                Save();
+            };
+            // Hand focus back once the button is released (never mid-hold, which would stop the repeat).
+            foreach (Control c in gPos.Controls)
+            {
+                if (c is RoundButton)
+                    c.MouseUp += delegate (object s, MouseEventArgs e)
+                    {
+                        if (e.Button == MouseButtons.Left) BeginInvoke((MethodInvoker)ReturnFocusToGame);  // after Click runs
+                    };
+            }
 
             // ---- Appearance
-            var gLook = Add(this, new Card { Caption = L.T("Appearance", "Aparência") }, mx, 402, mw, 128);
+            var gLook = Add(this, new Card { Caption = L.T("Appearance", "Aparência") }, mx, 432, mw, 128);
             Muted(gLook, L.T("Opacity", "Opacidade"), 12, 39, 72);
             _opacity = Add(gLook, new FlatSlider { Minimum = 10, Maximum = 100 }, 86, 35, 250, 24);
             _opacityLabel = Add(gLook, new Label { TextAlign = ContentAlignment.MiddleRight }, 338, 37, 44, 20);
@@ -771,7 +837,7 @@ namespace XRWindowPanels
             _panelControls.AddRange(new Control[] { _opacity, _fps, _chroma, _color, _tolerance, _alpha });
 
             // ---- Footer
-            var foot = Add(this, new Panel { BackColor = Theme.Side }, 0, 544, 780, 34);
+            var foot = Add(this, new Panel { BackColor = Theme.Side }, 0, 574, 780, 34);
             foot.Paint += delegate (object s, PaintEventArgs e)
             {
                 using (var p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, 0, 0, foot.Width, 0);
@@ -890,14 +956,10 @@ namespace XRWindowPanels
             ShowPose(p);
             UpdateHeader(p);
             Save();
+            // Repaint the sidebar row: name and detail come from the panel itself (DescribePanel), so a
+            // picked window shows up at once. (Items[i] is p, so comparing ToString() never saw a change.)
             int i = _list.Items.IndexOf(p);
-            if (i >= 0 && _list.Items[i].ToString() != p.ToString())
-            {
-                _loading = true;
-                _list.Items[i] = p;  // refresh text
-                _list.SelectedIndex = i;
-                _loading = false;
-            }
+            if (i >= 0) _list.Invalidate(_list.GetItemRectangle(i));
         }
 
         // Coalesced save: the first change is written at once, then at most one write every 50 ms
@@ -1051,6 +1113,7 @@ namespace XRWindowPanels
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             if (_saveDirty) SaveNow();  // don't lose the last change
+            if (_fgHook != IntPtr.Zero) Native.UnhookWinEvent(_fgHook);
             _saveTimer.Dispose();
             _link.Dispose();
             if (_poller != null) _poller.Dispose();
