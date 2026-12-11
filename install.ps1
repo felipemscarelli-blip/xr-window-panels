@@ -54,6 +54,11 @@ try {
   $control = Join-Path $From 'XRWindowPanelsControl.exe'
   if (Test-Path $control) {
     Copy-Item $control $Dest -Force
+    # Web panels: WebView2 (Microsoft) DLLs next to the control app
+    foreach ($f in 'Microsoft.Web.WebView2.Core.dll', 'WebView2Loader.dll') {
+      $src = Join-Path $From $f
+      if (Test-Path $src) { Copy-Item $src $Dest -Force }
+    }
     $desktop = [Environment]::GetFolderPath('Desktop')
     $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desktop 'XR Window Panels.lnk'))
     $lnk.TargetPath = Join-Path $Dest 'XRWindowPanelsControl.exe'

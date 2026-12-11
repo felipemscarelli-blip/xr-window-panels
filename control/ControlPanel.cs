@@ -87,11 +87,24 @@ namespace XRWindowPanels
         public string KeyColor = "#000000";
         public int MaxFps = 30;
         public int RecenterSeq;
+        public string Name = "";                     // name chosen by the user ("" = from the window/page)
+        public string Url = "";                      // web panel: page address
+        public int WebWidth = 1280, WebHeight = 720;  // web panel: page size in pixels
+        public int WebZoom = 100;                     // web panel: page zoom, %
+
+        // A web panel captures the control app's own browser window for this panel.
+        public bool IsWeb { get { return WebPage.IsHostTitle(Window); } }
 
         public string DisplayName
         {
             get
             {
+                if (Name.Length > 0) return Name;
+                if (IsWeb)
+                {
+                    string u = WebPage.Short(Url);
+                    return u.Length > 0 ? u : L.T("(type the address)", "(digite o endereço)");
+                }
                 if (Monitor.Length > 0) return Monitors.Label(Monitor);
                 return Window.Length > 0 ? Window : (Process.Length > 0 ? Process : L.T("(pick a window)", "(escolha uma janela)"));
             }
@@ -258,6 +271,7 @@ namespace XRWindowPanels
                 if (!sec.StartsWith("Panel", StringComparison.OrdinalIgnoreCase)) continue;
                 var p = new PanelData();
                 p.Section = sec;
+                p.Name = Read(file, sec, "Name", "");
                 p.Window = Read(file, sec, "Window", "");
                 p.Process = Read(file, sec, "Process", "");
                 p.Enabled = ReadB(file, sec, "Enabled", true);
@@ -274,6 +288,10 @@ namespace XRWindowPanels
                 p.KeyTolerance = ReadF(file, sec, "KeyTolerance", 0.1f);
                 p.MaxFps = ReadI(file, sec, "MaxFps", 30);
                 p.RecenterSeq = ReadI(file, sec, "RecenterSeq", 0);
+                p.Url = Read(file, sec, "Url", "");
+                p.WebWidth = ReadI(file, sec, "WebWidth", 1280);
+                p.WebHeight = ReadI(file, sec, "WebHeight", 720);
+                p.WebZoom = ReadI(file, sec, "WebZoom", 100);
                 list.Add(p);
             }
         }
@@ -286,6 +304,7 @@ namespace XRWindowPanels
             {
                 sb.AppendLine();
                 sb.AppendLine("[" + p.Section + "]");
+                if (p.Name.Length > 0) sb.AppendLine("Name=" + p.Name);
                 sb.AppendLine("Window=" + p.Window);
                 sb.AppendLine("Process=" + p.Process);
                 sb.AppendLine("Enabled=" + (p.Enabled ? 1 : 0));
@@ -305,6 +324,13 @@ namespace XRWindowPanels
                 sb.AppendLine("KeyTolerance=" + F(p.KeyTolerance));
                 sb.AppendLine("MaxFps=" + p.MaxFps);
                 sb.AppendLine("RecenterSeq=" + p.RecenterSeq);
+                if (p.IsWeb)
+                {
+                    sb.AppendLine("Url=" + p.Url);
+                    sb.AppendLine("WebWidth=" + p.WebWidth);
+                    sb.AppendLine("WebHeight=" + p.WebHeight);
+                    sb.AppendLine("WebZoom=" + p.WebZoom);
+                }
             }
         }
 
@@ -516,8 +542,10 @@ namespace XRWindowPanels
         public int Width, Height;
         public string Monitor;  // set for a whole-monitor entry
         public bool Primary;
+        public bool Web;        // the "web page" entry
         public override string ToString()
         {
+            if (Web) return L.T("🌐  Web page (address)…", "🌐  Página web (endereço)…");
             if (Monitor != null)
                 return "🖥  " + Title + "   · " + Width + "x" + Height + (Primary ? L.T("   · primary", "   · principal") : "");
             return Title + "   [" + Process + "]   · " + (Overlay ? "overlay" : L.T("window", "janela")) + " " + Width + "x" + Height;
@@ -562,7 +590,7 @@ namespace XRWindowPanels
                 uint pid;
                 Native.GetWindowThreadProcessId(h, out pid);
                 string title = sb.ToString();
-                if (title == "Program Manager") return true;
+                if (title == "Program Manager" || WebPage.IsHostTitle(title)) return true;
                 Native.RECT r;
                 Native.GetWindowRect(h, out r);
                 list.Add(new WinItem { Title = title, Process = ProcessName(pid), Overlay = Native.IsOverlay(h),
@@ -606,7 +634,12 @@ namespace XRWindowPanels
         FlatSlider _opacity, _tolerance;
         NumericUpDown _fps;
         RoundButton _color;
-        RoundField _titleField, _processField;
+        RoundField _titleField, _processField, _urlField;
+        NumericUpDown _webW, _webH, _webZoom;
+        RoundButton _showPage, _rename;
+        readonly List<Control> _windowMode = new List<Control>(), _webMode = new List<Control>();
+        WebHosts _webHosts;
+        string _previewSection;          // web panel shown on the monitor (to log in, check the page)
         bool _connected;
         ComboBox _profiles;
         Label _profileInfo;
@@ -871,7 +904,7 @@ namespace XRWindowPanels
             if (_profileInfo == null) return;
             var p = _cfg.Current;
             string rule = IsPinned(p) ? L.T("Pinned: used in every game", "Fixo: usado em todos os jogos")
-                        : p.IsDefault ? L.T("Used when no profile matches", "Usado quando nenhum perfil combina")
+                        : p.IsDefault ? L.T("For games without a profile", "Para jogos sem perfil")
                         : p.Match.Length > 0 ? L.T("Games: ", "Jogos: ") + p.Match.Replace(";", "; ")
                         : L.T("No game set (⋯ › Games)", "Nenhum jogo definido (⋯ › Jogos)");
             string status = "";
@@ -1095,6 +1128,7 @@ namespace XRWindowPanels
             cap.ForeColor = Theme.Muted;
             cap.Font = new Font(Font.FontFamily, 7.5f, FontStyle.Bold);
             _list = Add(side, new PanelList { BackColor = Theme.Side, Describe = DescribePanel }, 8, 124, 179, 328);
+            _list.DoubleClick += delegate { RenamePanel(); };
             _list.SelectedIndexChanged += delegate
             {
                 if (_loading) return;
@@ -1116,7 +1150,12 @@ namespace XRWindowPanels
             };
 
             // ---- Header: panel name, status chip, enabled
-            _name = Add(this, new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 13f) }, mx - 2, 10, 10, 10);
+            _name = Add(this, new Label { AutoSize = false, AutoEllipsis = true, Font = new Font("Segoe UI Semibold", 13f) }, mx - 2, 10, 10, 26);
+            _name.DoubleClick += delegate { RenamePanel(); };
+            _rename = Add(this, new RoundButton { IconGlyph = "\uE70F", Style = ButtonStyle.Ghost }, mx + 100, 12, 26, 26);
+            tips.SetToolTip(_rename, L.T("Rename the panel", "Renomear o painel"));
+            _rename.Click += delegate { RenamePanel(); };
+            _panelControls.Add(_rename);
             _chip = Add(this, new Chip(), mx + 120, 15, 100, 22);
             _enabled = Add(this, new Toggle { Text = L.T("Enabled", "Ativo") }, mx + mw - 112, 13, 112, 24);
             _enabled.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.Enabled = _enabled.Checked; }); };
@@ -1149,7 +1188,45 @@ namespace XRWindowPanels
             _cursor = Add(gWin, new Toggle { Text = L.T("Show mouse cursor", "Mostrar o cursor") }, 364, 110, 180, 24);
             _cursor.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.ShowCursor = _cursor.Checked; }); };
             _panelControls.AddRange(new Control[] { _windows, _titleField, _processField, _enabled, _cursor, _kind });
-            tips.SetToolTip(_windows, L.T("Pick a window, or a whole monitor (🖥)", "Escolha uma janela, ou um monitor inteiro (🖥)"));
+            tips.SetToolTip(_windows, L.T("Pick a window, a whole monitor (🖥) or a web page (🌐)",
+                                          "Escolha uma janela, um monitor inteiro (🖥) ou uma página web (🌐)"));
+            foreach (Control c in gWin.Controls)
+                if (c != _windows && c != refresh) _windowMode.Add(c);
+
+            // Web page mode: same rows, other fields
+            _webMode.Add(Muted(gWin, L.T("Address", "Endereço"), 12, 75, 92));
+            _urlField = Add(gWin, new RoundField(), 104, 70, 440, 28);
+            _urlField.Box.Leave += delegate { UrlEdited(); };
+            _urlField.Box.KeyDown += delegate (object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { UrlEdited(); e.SuppressKeyPress = true; } };
+            tips.SetToolTip(_urlField.Box, L.T("e.g. localhost:8888/Dash (SimHub dashboards) or any https:// page",
+                                               "ex.: localhost:8888/Dash (painéis do SimHub) ou qualquer página https://"));
+            _webMode.Add(_urlField);
+            _webMode.Add(Muted(gWin, L.T("Page size", "Tamanho"), 12, 113, 92));
+            _webW = Add(gWin, new NumericUpDown { Minimum = 200, Maximum = 3840, Increment = 10, BorderStyle = BorderStyle.FixedSingle }, 104, 110, 62, 24);
+            _webMode.Add(_webW);
+            _webMode.Add(Centered(gWin, "×", 166, 113, 16));
+            _webH = Add(gWin, new NumericUpDown { Minimum = 150, Maximum = 2160, Increment = 10, BorderStyle = BorderStyle.FixedSingle }, 182, 110, 62, 24);
+            _webMode.Add(_webH);
+            tips.SetToolTip(_webW, L.T("Page width in pixels. Smaller is lighter.", "Largura da página em pixels. Menor é mais leve."));
+            tips.SetToolTip(_webH, L.T("Page height in pixels. Smaller is lighter.", "Altura da página em pixels. Menor é mais leve."));
+            _webMode.Add(Muted(gWin, "Zoom", 254, 113, 40));
+            _webZoom = Add(gWin, new NumericUpDown { Minimum = 25, Maximum = 300, Increment = 10, BorderStyle = BorderStyle.FixedSingle }, 294, 110, 56, 24);
+            _webMode.Add(_webZoom);
+            _webMode.Add(Muted(gWin, "%", 352, 113, 16));
+            _webW.ValueChanged += delegate { Edit(delegate (PanelData p) { p.WebWidth = (int)_webW.Value; }); };
+            _webH.ValueChanged += delegate { Edit(delegate (PanelData p) { p.WebHeight = (int)_webH.Value; }); };
+            _webZoom.ValueChanged += delegate { Edit(delegate (PanelData p) { p.WebZoom = (int)_webZoom.Value; }); };
+            var reload = Add(gWin, new RoundButton { IconGlyph = "\uE72C" }, 372, 107, 30, 30);
+            tips.SetToolTip(reload, L.T("Reload the page", "Recarregar a página"));
+            reload.Click += delegate { if (Current != null && _webHosts != null) _webHosts.Reload(Current.Section); };
+            _webMode.Add(reload);
+            _showPage = Add(gWin, new RoundButton { Text = L.T("Show on monitor", "Mostrar no monitor") }, 408, 107, 136, 30);
+            tips.SetToolTip(_showPage, L.T("Shows the page on your monitor to log in or click it. The VR panel keeps showing it.",
+                                           "Mostra a página no monitor para fazer login ou clicar nela. O painel no VR continua mostrando."));
+            _showPage.Click += delegate { TogglePreview(); };
+            _webMode.Add(_showPage);
+            foreach (var c in _webMode) c.Visible = false;
+            _panelControls.AddRange(new Control[] { _urlField, _webW, _webH, _webZoom, reload, _showPage });
 
             // ---- Position
             var gPos = Add(this, new Card { Caption = L.T("Position", "Posição") }, mx, 204, mw, 220);
@@ -1286,7 +1363,8 @@ namespace XRWindowPanels
                 }
                 return row;
             }
-            row.Detail = p.Monitor.Length > 0 ? L.T("whole monitor", "monitor inteiro")
+            row.Detail = p.IsWeb ? L.T("web page", "página web")
+                       : p.Monitor.Length > 0 ? L.T("whole monitor", "monitor inteiro")
                        : (p.Process.Length > 0 ? p.Process : L.T("any process", "qualquer processo"));
             return row;
         }
@@ -1295,11 +1373,18 @@ namespace XRWindowPanels
         void UpdateHeader(PanelData p)
         {
             _name.Text = p != null ? p.DisplayName : L.T("No panel", "Nenhum painel");
-            _chip.Left = _name.Right + 8;
+            _name.Width = Math.Min(TextRenderer.MeasureText(_name.Text, _name.Font).Width + 4, 250);  // long names end in "…"
+            _rename.Left = _name.Right + 2;
+            _rename.Visible = p != null;
+            _chip.Left = (p != null ? _rename.Right : _name.Right) + 6;
             _chip.Visible = p != null;
             if (p == null) return;
             int state, w, h, fps;
-            if (!p.Enabled) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Disabled", "Desativado"); }
+            string web = p.IsWeb && _webHosts != null && (_webHosts.IsOpen(p.Section) || _webHosts.Error != null) ? _webHosts.StatusOf(p.Section) : null;
+            if (p.IsWeb && p.Url.Trim().Length == 0) { _chip.Kind = ChipKind.Wait; _chip.Text = L.T("Type the page address", "Digite o endereço da página"); }
+            else if (web != null && (p.Enabled || _previewSection == p.Section)) { _chip.Kind = ChipKind.Wait; _chip.Text = web; }
+            else if (!p.Enabled) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Disabled", "Desativado"); }
+            else if (!_connected && _previewSection == p.Section) { _chip.Kind = ChipKind.Ok; _chip.Text = L.T("Page on the monitor", "Página no monitor"); }
             else if (!_connected) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Waiting for the game", "Aguardando o jogo"); }
             else if (!LiveEditing) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Profile not in use in the game", "Perfil fora de uso no jogo"); }
             else if (!_link.PanelStatus(p.Section, out state, out w, out h, out fps)) { _chip.Kind = ChipKind.Wait; _chip.Text = L.T("Starting…", "Iniciando…"); }
@@ -1326,6 +1411,14 @@ namespace XRWindowPanels
             foreach (var c in _panelControls) c.Enabled = p != null;
             if (p == null) { _pose.Text = L.T("Add a panel to get started.", "Adicione um painel para começar."); UpdateHeader(null); return; }
             _loading = true;
+            bool web = p.IsWeb;
+            foreach (var c in _windowMode) c.Visible = !web;
+            foreach (var c in _webMode) c.Visible = web;
+            _urlField.Box.Text = p.Url;
+            _webW.Value = Clamp(p.WebWidth, (int)_webW.Minimum, (int)_webW.Maximum);
+            _webH.Value = Clamp(p.WebHeight, (int)_webH.Minimum, (int)_webH.Maximum);
+            _webZoom.Value = Clamp(p.WebZoom, (int)_webZoom.Minimum, (int)_webZoom.Maximum);
+            UpdatePreviewButton();
             bool monitor = p.Monitor.Length > 0;
             _title.Text = monitor ? p.DisplayName : p.Window;
             _process.Text = monitor ? p.Monitor : p.Process;
@@ -1374,6 +1467,7 @@ namespace XRWindowPanels
             // picked window shows up at once. (Items[i] is p, so comparing ToString() never saw a change.)
             int i = _list.Items.IndexOf(p);
             if (i >= 0) _list.Invalidate(_list.GetItemRectangle(i));
+            if (p.IsWeb || (_webHosts != null && _webHosts.IsOpen(p.Section))) SyncWeb();
         }
 
         // Coalesced save: the first change is written at once, then at most one write every 50 ms
@@ -1412,19 +1506,87 @@ namespace XRWindowPanels
 
         void TargetEdited()
         {
-            if (Current != null && Current.Monitor.Length > 0) return;
+            if (Current != null && (Current.Monitor.Length > 0 || Current.IsWeb)) return;
             Edit(delegate (PanelData p) { p.Window = _title.Text.Trim(); p.Process = _process.Text.Trim(); });
+        }
+
+        void UrlEdited()
+        {
+            var cur = Current;
+            if (cur == null || !cur.IsWeb || _loading) return;
+            string url = _urlField.Box.Text.Trim();
+            if (url == cur.Url) return;
+            Edit(delegate (PanelData p) { p.Url = url; });
+            ShowPanel();
+        }
+
+        // ---------------- Web panels
+        // The browser windows exist only while a VR game is connected (they cost memory), for the
+        // enabled web panels of the profile the game uses. "Show on monitor" also opens one without a game.
+        void SyncWeb()
+        {
+            var want = new List<WebHosts.Want>();
+            Profile src = _connected && _gameProfile != null ? (_cfg.Find(_gameProfile) ?? _cfg.Default) : null;
+            PanelData preview = null;
+            if (_previewSection != null && (!_connected || LiveEditing))
+                preview = _cfg.Current.Panels.Find(delegate (PanelData x) { return x.Section == _previewSection && x.IsWeb; });
+            if (preview == null && _previewSection != null) { _previewSection = null; UpdatePreviewButton(); }
+            if (src != null)
+                foreach (var p in src.Panels)
+                {
+                    if (!p.IsWeb || !(p.Enabled || p == preview)) continue;
+                    int state, w, h, fps;
+                    bool hidden = p != preview && _link.PanelStatus(p.Section, out state, out w, out h, out fps) && state == 4;
+                    want.Add(new WebHosts.Want { Panel = p, OnScreen = p == preview, Paused = hidden });
+                }
+            if (preview != null && !want.Exists(delegate (WebHosts.Want x) { return x.Panel == preview; }))
+                want.Add(new WebHosts.Want { Panel = preview, OnScreen = true });
+            if (want.Count == 0 && _webHosts == null) return;
+            if (_webHosts == null) _webHosts = new WebHosts(_cfg.Dir);
+            _webHosts.Sync(want);
+        }
+
+        void TogglePreview()
+        {
+            var p = Current;
+            if (p == null || !p.IsWeb) return;
+            _previewSection = _previewSection == p.Section ? null : p.Section;
+            UpdatePreviewButton();
+            SyncWeb();
+            UpdateHeader(p);
+        }
+
+        void UpdatePreviewButton()
+        {
+            var p = Current;
+            bool on = p != null && _previewSection == p.Section;
+            _showPage.Text = on ? L.T("Hide from monitor", "Esconder do monitor") : L.T("Show on monitor", "Mostrar no monitor");
+            _showPage.Style = on ? ButtonStyle.Accent : ButtonStyle.Normal;
+            _showPage.Enabled = p != null && (!_connected || LiveEditing);
         }
 
         void PickWindow()
         {
             var w = _windows.SelectedItem as WinItem;
             if (w == null) return;
+            if (w.Web)
+            {
+                Edit(delegate (PanelData p)
+                {
+                    p.Monitor = ""; p.WindowKind = ""; p.ShowCursor = false;
+                    p.UseWindowAlpha = true; p.ChromaKey = false;  // the page's own transparency, kept as alpha
+                    p.Window = WebPage.TitleFor(p.Section);
+                    p.Process = WebPage.ProcessName;
+                });
+                ShowPanel();
+                _urlField.Box.Focus();
+                return;
+            }
             if (w.Monitor != null)
             {
                 Edit(delegate (PanelData p)
                 {
-                    p.Monitor = w.Monitor; p.Window = ""; p.Process = ""; p.WindowKind = "";
+                    p.Monitor = w.Monitor; p.Window = ""; p.Process = ""; p.WindowKind = ""; p.Url = "";
                     if (p.MaxFps == 30) p.MaxFps = 15;  // a whole monitor is a big copy: start lighter
                 });
                 ShowPanel();
@@ -1443,7 +1605,7 @@ namespace XRWindowPanels
             _loading = true;
             _kind.SelectedIndex = KindIndex(kind);
             _loading = false;
-            Edit(delegate (PanelData p) { p.Monitor = ""; p.Window = _title.Text.Trim(); p.Process = _process.Text.Trim(); p.WindowKind = kind; });
+            Edit(delegate (PanelData p) { p.Monitor = ""; p.Url = ""; p.Window = _title.Text.Trim(); p.Process = _process.Text.Trim(); p.WindowKind = kind; });
             ShowPanel();
         }
 
@@ -1482,6 +1644,19 @@ namespace XRWindowPanels
             _windows.DroppedDown = true;
         }
 
+        void RenamePanel()
+        {
+            var cur = Current;
+            if (cur == null) return;
+            using (var f = new PromptForm(L.T("Rename panel", "Renomear painel"),
+                                          L.T("Name (leave empty to use the window or page name)", "Nome (deixe vazio para usar o nome da janela ou da página)"), cur.Name))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+                string name = f.Value;
+                Edit(delegate (PanelData p) { p.Name = name; });
+            }
+        }
+
         void RemovePanel()
         {
             var p = Current;
@@ -1496,6 +1671,7 @@ namespace XRWindowPanels
         void RefreshWindows()
         {
             _windows.Items.Clear();
+            _windows.Items.Add(new WinItem { Web = true });
             foreach (var m in Monitors.List()) _windows.Items.Add(m);
             foreach (var w in Windows.List()) _windows.Items.Add(w);
         }
@@ -1545,12 +1721,15 @@ namespace XRWindowPanels
             }
             string status = sb.ToString();
             if (status != _lastStatus) { _lastStatus = status; _list.Invalidate(); }
+            SyncWeb();
+            if (_showPage.Visible) UpdatePreviewButton();
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             if (_saveDirty) SaveNow();  // don't lose the last change
             if (_fgHook != IntPtr.Zero) Native.UnhookWinEvent(_fgHook);
+            if (_webHosts != null) _webHosts.Dispose();
             _saveTimer.Dispose();
             _link.Dispose();
             if (_poller != null) _poller.Dispose();

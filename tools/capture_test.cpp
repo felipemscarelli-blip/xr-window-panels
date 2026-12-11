@@ -1,7 +1,7 @@
 // Desktop test for the capture path used by the layer.
 //
 //   capture_test --list                      list capturable windows
-//   capture_test "<title part>" [out.bmp] [--chroma #RRGGBB]
+//   capture_test "<title part>" [out.bmp] [--chroma #RRGGBB] [--alpha]   (--alpha keeps window transparency)
 //
 // Uses a separate "consumer" D3D11 device (like the game's), so it exercises the
 // shared-texture handoff and the blit shader, then writes the result to a BMP.
@@ -127,7 +127,7 @@ int wmain(int argc, wchar_t** argv) {
       printf("  %-60s %ldx%ld%s\n", Narrow(w.title).c_str(), r.right - r.left, r.bottom - r.top,
              IsIconic(w.hwnd) ? "  [minimized]" : (IsOverlayWindow(w.hwnd) ? "  [overlay]" : ""));
     }
-    if (argc < 2) printf("\nUsage: capture_test \"<title part>\" [out.bmp] [--chroma #RRGGBB] [--kind overlay|window] [--monitor \\\\.\\DISPLAY1]\n");
+    if (argc < 2) printf("\nUsage: capture_test \"<title part>\" [out.bmp] [--chroma #RRGGBB] [--kind overlay|window] [--monitor \\\\.\\DISPLAY1] [--alpha]\n");
     return 0;
   }
 
@@ -150,6 +150,8 @@ int wmain(int argc, wchar_t** argv) {
     } else if (a == L"--kind" && i + 1 < argc) {
       std::wstring k = argv[++i];
       kind = k == L"overlay" ? kOverlayWindow : (k == L"window" ? kNormalWindow : kAnyWindow);
+    } else if (a == L"--alpha") {
+      bp.useSourceAlpha = true;  // keep the window's own transparency, like UseWindowAlpha=1
     } else if (a == L"--border" && i + 1 < argc) {
       bp.borderPx = _wtoi(argv[++i]);
     } else {

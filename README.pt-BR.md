@@ -26,12 +26,19 @@ Para remover, use **`Uninstall.cmd`**. O `config.ini` é mantido.
 
 ## App de controle (`XRWindowPanelsControl.exe`)
 
-- **Painéis**: adicione um painel por janela.
+- **Painéis**: adicione um painel por janela. Para dar um nome próprio ao painel, clique no ✎ ao lado do nome, ou dê um duplo clique nele na lista. Sem nome, ele usa o título da janela ou, numa página web, o nome do overlay que está no endereço.
 - **Janela**: escolha a janela na lista. Ela é identificada por "Título contém" e "Processo". Para janelas cujo título muda (como as abas do Chrome), apague o título e deixe só o processo.
 - **Mostrar cursor do mouse**: desenha o cursor quando ele está sobre a janela. Desligado por padrão.
 - **Tipo de janela** (Qualquer / Overlay / Janela normal): para apps com várias janelas de mesmo nome, como uma janela de configuração e um overlay (o FlyLap, por exemplo). A lista mostra o tipo e o tamanho de cada janela (`· overlay 840x520`), e escolher uma já preenche isso sozinho.
 - **Monitor inteiro**: o topo da lista de janelas tem os seus monitores (`🖥 Monitor 1 · 3440x1440`). Escolher um espelha o monitor inteiro, começando com 15 atualizações/s. Tudo o que aparece nesse monitor vai para o VR, inclusive notificações, e se a janela de espelho do VR do jogo estiver nele você vê o VR dentro do VR.
   - Só aparecem os monitores que estendem a área de trabalho. Um monitor duplicando a tela, ou desligado nas configurações de tela do Windows, não aparece: escolha **Estender estas telas** em Configurações → Sistema → Tela.
+- **Página web**: o primeiro item da lista de janelas (`🌐 Página web (endereço)…`) transforma o painel numa página web. Digite o endereço, por exemplo `localhost:8888/Dash` para um painel do SimHub, ou qualquer página `https://`.
+  - O app de controle abre a página numa janela própria de navegador (WebView2, que já vem no Windows 11) fora da tela, e a camada mostra essa janela como qualquer outra. O app de controle precisa ficar aberto, como já acontece para os atalhos.
+  - **Transparência**: as partes transparentes da página continuam transparentes no VR, e os fundos semitransparentes continuam semitransparentes (os overlays do SimHub, por exemplo). Os painéis web já começam com **Usar transparência da própria janela** ligada; deixe **Remover fundo** desligado.
+  - **Tamanho** é a resolução da página em pixels (1280×720 por padrão; menor é mais leve). **Zoom** aumenta ou diminui o conteúdo da página.
+  - A página anima no máximo nas **Atualizações/s** do painel, para um painel animado não rodar na taxa do seu monitor.
+  - As páginas só abrem com um jogo VR conectado, para os painéis web ativos do perfil em uso, e ficam pausadas enquanto os painéis estão escondidos com `Ctrl+F12`. Cada página gasta uns 75 MB de memória (a primeira, uns 180 MB).
+  - **Mostrar no monitor** traz a página para o seu monitor, para fazer login ou clicar nela. Logins e cookies ficam guardados em `%LOCALAPPDATA%\XRWindowPanels\WebView2`.
 - **O app de controle dentro do VR**: o primeiro painel é o próprio app, já ativo e com o cursor ligado, à sua direita. Use-o para ajustar tudo sem tirar o headset. Deixe o app aberto atrás do jogo (minimizado, ele vai para a bandeja e a janela some).
 - **Posição**: estes botões podem ser segurados para repetir.
   - Recentralizar (este painel) e Recentralizar todos
@@ -106,7 +113,7 @@ O objetivo é que a camada quase não custe nada para o jogo:
 
 ## Compilar
 
-Precisa do Visual Studio 2022 Build Tools (C++), do CMake e do git. O app de controle usa o `csc.exe` do .NET Framework, que já vem no Windows.
+Precisa do Visual Studio 2022 Build Tools (C++), do CMake e do git. O app de controle usa o `csc.exe` do .NET Framework, que já vem no Windows, e as DLLs do WebView2 em `third_party/webview2` (do pacote NuGet `Microsoft.Web.WebView2` da Microsoft, licença BSD).
 
 ```powershell
 cmake -S . -B <pasta-curta>\build -G "Visual Studio 17 2022" -A x64

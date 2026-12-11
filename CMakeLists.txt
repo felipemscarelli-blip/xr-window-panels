@@ -55,12 +55,20 @@ file(CONFIGURE OUTPUT "${VERSION_CS}" @ONLY CONTENT [=[
 namespace XRWindowPanels { static class AppVersion { public const string Text = "@PROJECT_VERSION@"; } }
 ]=])
 file(TO_NATIVE_PATH "${VERSION_CS}" VERSION_CS_NATIVE)  # csc reads C:/... as an option
+# Web panels use WebView2 (third_party/webview2, from the Microsoft.Web.WebView2 NuGet package):
+# the managed Core DLL and the x64 loader ship next to the exe, so the app is built for x64.
+set(WEBVIEW2_DIR "${CMAKE_SOURCE_DIR}/third_party/webview2")
 add_custom_target(control_app ALL
-  COMMAND "${CSC}" /nologo /codepage:65001 /target:winexe /optimize+
+  COMMAND "${CSC}" /nologo /codepage:65001 /target:winexe /optimize+ /platform:x64
           "/out:$<TARGET_FILE_DIR:XRWindowPanels>/XRWindowPanelsControl.exe"
           /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll
+          /r:third_party\\webview2\\Microsoft.Web.WebView2.Core.dll
           /win32icon:assets\\icon.ico
-          control\\ControlPanel.cs control\\Input.cs control\\Ui.cs "${VERSION_CS_NATIVE}"
+          control\\ControlPanel.cs control\\Input.cs control\\Ui.cs control\\Web.cs "${VERSION_CS_NATIVE}"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${WEBVIEW2_DIR}/Microsoft.Web.WebView2.Core.dll"
+          "${WEBVIEW2_DIR}/WebView2Loader.dll"
+          $<TARGET_FILE_DIR:XRWindowPanels>
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
   DEPENDS XRWindowPanels
-  SOURCES control/ControlPanel.cs control/Input.cs control/Ui.cs)
+  SOURCES control/ControlPanel.cs control/Input.cs control/Ui.cs control/Web.cs)

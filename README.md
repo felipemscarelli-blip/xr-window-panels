@@ -26,12 +26,19 @@ To remove it, use **`Uninstall.cmd`**. Your `config.ini` is kept.
 
 ## Control app (`XRWindowPanelsControl.exe`)
 
-- **Panels**: add one panel per window.
+- **Panels**: add one panel per window. To give a panel a name of your own, click the ✎ next to its name, or double-click it in the list. Without a name it uses the window title, or for a web page the overlay name in the address.
 - **Window**: pick the window from the list. It is matched by "Title contains" and "Process". For windows whose title changes (such as Chrome tabs), clear the title and keep only the process.
 - **Show mouse cursor**: draws the mouse cursor when it is over the window. Off by default.
 - **Window type** (Any / Overlay / Normal window): for apps that have several windows with the same name, such as a settings window and an overlay (FlyLap, for example). The list shows each window's type and size (`· overlay 840x520`), and picking one fills this in automatically.
 - **Whole monitor**: the top of the window list has your monitors (`🖥 Monitor 1 · 3440x1440`). Picking one mirrors that whole monitor, starting at 15 updates/s. Everything on that monitor shows up in VR, notifications included, and if the game's VR mirror window is on it you will see VR inside VR.
   - Only monitors that extend the desktop are listed. A monitor set to duplicate the screen, or turned off in Windows display settings, does not show up: choose **Extend these displays** in Settings → System → Display.
+- **Web page**: the first entry of the window list (`🌐 Web page (address)…`) turns the panel into a web page. Type the address, for example `localhost:8888/Dash` for a SimHub dashboard, or any `https://` page.
+  - The control app opens the page in its own browser window (WebView2, already part of Windows 11) outside the screen, and the layer shows it like any other window. The control app must stay open, as it does for shortcuts.
+  - **Transparency**: transparent parts of the page stay transparent in VR, and semi-transparent backgrounds stay semi-transparent (SimHub overlays, for example). Web panels start with **Use the window's own transparency** on; leave **Chroma key** off.
+  - **Size** is the page resolution in pixels (1280×720 by default; smaller is lighter). **Zoom** enlarges or shrinks the page content.
+  - The page animates at most at the panel's **Updates/s**, so an animated dashboard does not run at your monitor's refresh rate.
+  - The pages only open while a VR game is connected, for the enabled web panels of the profile in use, and are paused while the panels are hidden with `Ctrl+F12`. Each page costs about 75 MB of memory (the first about 180 MB).
+  - **Show on monitor** brings the page onto your monitor, so you can log in or click it. Logins and cookies are kept in `%LOCALAPPDATA%\XRWindowPanels\WebView2`.
 - **The control app inside VR**: the first panel is the control app itself, already enabled with the cursor on, to your right. Use it to adjust everything without taking the headset off. Keep the app open behind the game (minimized, it goes to the tray and the window disappears).
 - **Position**: these buttons can be held down to repeat.
   - Recenter (this panel) and Recenter all
@@ -106,7 +113,7 @@ The goal is for the layer to cost the game almost nothing:
 
 ## Build
 
-Requires Visual Studio 2022 Build Tools (C++), CMake and git. The control app uses the .NET Framework `csc.exe` that ships with Windows.
+Requires Visual Studio 2022 Build Tools (C++), CMake and git. The control app uses the .NET Framework `csc.exe` that ships with Windows, and the WebView2 DLLs in `third_party/webview2` (from Microsoft's `Microsoft.Web.WebView2` NuGet package, BSD license).
 
 ```powershell
 cmake -S . -B <short-folder>\build -G "Visual Studio 17 2022" -A x64
