@@ -55,7 +55,8 @@ try {
   if (Test-Path $control) {
     Copy-Item $control $Dest -Force
     # Web panels: WebView2 (Microsoft) DLLs next to the control app
-    foreach ($f in 'Microsoft.Web.WebView2.Core.dll', 'WebView2Loader.dll') {
+    # capture_test: the crop editor uses it for a camera picture when no game is running
+    foreach ($f in 'Microsoft.Web.WebView2.Core.dll', 'WebView2Loader.dll', 'capture_test.exe') {
       $src = Join-Path $From $f
       if (Test-Path $src) { Copy-Item $src $Dest -Force }
     }

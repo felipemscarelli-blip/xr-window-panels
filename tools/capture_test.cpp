@@ -3,6 +3,12 @@
 //   capture_test --list                      list capturable windows
 //   capture_test "<title part>" [out.bmp] [--chroma #RRGGBB] [--alpha]   (--alpha keeps window transparency)
 //   capture_test "<title part>" out.bmp --d3d12   same, through the D3D12 path used for D3D12 games
+//   capture_test --cameras                   list cameras
+//   capture_test --camera "<name part>" [out.bmp] [--size 1280x720] [--fps 60] [--crop l,t,r,b] [--mirror] [--flip] [--quick]
+//                                            [--snapshot pic.bmp]   also saves a picture as the layer does
+//                                            [--mask "x,y;x,y;..."] [--feather px]   polygon crop (0..1), outside transparent
+//                                            [--wheel deg] [--pivot x,y]   the polygon turned with the wheel, as the layer does
+//                                            a webcam through the layer's camera path (crop in percent)
 //
 // Uses a separate "consumer" D3D11 device (like the game's), so it exercises the
 // shared-texture handoff and the blit shader, then writes the result to a BMP.
@@ -12,11 +18,15 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "crop.h"
 #include "blitter.h"
+#include "camera.h"
 #include "capture.h"
 #include "config.h"
 #include "d3d12bridge.h"
@@ -74,6 +84,8 @@ static int RunD3D12(const std::wstring& title, const std::wstring& out, BlitPara
     return 2;
   }
   const UINT w = cap.Width(), h = cap.Height();
+  bp.srcSize[0] = (float)w;
+  bp.srcSize[1] = (float)h;
   const DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;  // what runtimes usually offer first
 
   D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
@@ -233,12 +245,25 @@ int wmain(int argc, wchar_t** argv) {
              Narrow(p.section).c_str(), Narrow(p.windowTitle).c_str(), Narrow(p.processName).c_str(), Narrow(p.monitor).c_str(),
              p.enabled, p.x, p.y, p.z, p.yawDeg, p.pitchDeg, p.widthM, p.opacity, p.chromaKey,
              p.keyColor[0], p.keyColor[1], p.keyColor[2], p.keyTolerance, p.maxFps, p.recenterSeq);
+      if (!p.camera.empty())
+        printf("      camera=\"%s\" %dx%d@%d\n", Narrow(p.camera).c_str(), p.cameraWidth, p.cameraHeight, p.cameraFps);
+      if (p.crop[0] || p.crop[1] || p.crop[2] || p.crop[3] || p.mirror || p.flip || p.showWhen)
+        printf("      crop=(%.2f %.2f %.2f %.2f) mirror=%d flip=%d showWhen=%d lookDown=%.0f\n", p.crop[0], p.crop[1],
+               p.crop[2], p.crop[3], p.mirror, p.flip, p.showWhen, p.lookDownDeg);
+      if (p.wheelFollow)
+        printf("      wheel: pivot=(%.4f %.4f) range=%.0f invert=%d delay=%.0f ms\n", p.wheelPivot[0], p.wheelPivot[1],
+               p.wheelRange, p.wheelInvert, p.wheelDelayMs);
       if (p.savedAnchor.valid) {
         printf("      saved recenter [%s]: %s space, pos=(%.3f %.3f %.3f) yaw=%.3f rad\n",
                Narrow(p.anchorKey).c_str(), p.savedAnchor.stage ? "stage" : "local", p.savedAnchor.x, p.savedAnchor.y,
                p.savedAnchor.z, p.savedAnchor.yaw);
       }
     }
+    return 0;
+  }
+
+  if (argc >= 2 && std::wstring(argv[1]) == L"--cameras") {
+    for (auto& c : ListCameras()) printf("  %s\n", Narrow(c.name).c_str());
     return 0;
   }
 
@@ -259,14 +284,60 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   std::wstring title = argv[1];
+  std::wstring camera;
+  int first = 2;
+  if (title == L"--camera" && argc >= 3) {
+    camera = argv[2];
+    first = 3;
+  }
   std::wstring out = L"capture.bmp";
   BlitParams bp;
   int kind = kAnyWindow;
   std::wstring monitor;
   bool useD3D12 = false;
-  for (int i = 2; i < argc; ++i) {
+  UINT camW = 1280, camH = 720;
+  int camFps = 60;
+  float crop[4] = {0, 0, 0, 0};
+  bool quick = false;
+  std::wstring snapshot;  // camera: also save a picture the way the layer does for the crop editor
+  bool wheel = false;     // --wheel: crop and polygon as a panel that turns with the wheel
+  float wheelDeg = 0, pivot[2] = {-1, -1};
+  for (int i = first; i < argc; ++i) {
     std::wstring a = argv[i];
-    if (a == L"--chroma" && i + 1 < argc) {
+    if (a == L"--size" && i + 1 < argc) {
+      swscanf_s(argv[++i], L"%ux%u", &camW, &camH);
+    } else if (a == L"--fps" && i + 1 < argc) {
+      camFps = _wtoi(argv[++i]);
+    } else if (a == L"--crop" && i + 1 < argc) {
+      swscanf_s(argv[++i], L"%f,%f,%f,%f", &crop[0], &crop[1], &crop[2], &crop[3]);
+      for (float& c : crop) c /= 100.0f;
+    } else if (a == L"--mask" && i + 1 < argc) {
+      // polygon "x,y;x,y;..." in 0..1 of the source; outside becomes transparent
+      std::wstring m = argv[++i];
+      size_t pos = 0;
+      while (pos < m.size() && bp.maskCount < BlitParams::kMaxMaskPoints) {
+        size_t end = m.find(L';', pos);
+        if (end == std::wstring::npos) end = m.size();
+        if (swscanf_s(m.substr(pos, end - pos).c_str(), L"%f,%f", &bp.mask[bp.maskCount * 2], &bp.mask[bp.maskCount * 2 + 1]) == 2)
+          ++bp.maskCount;
+        pos = end + 1;
+      }
+    } else if (a == L"--feather" && i + 1 < argc) {
+      bp.maskFeather = (float)_wtof(argv[++i]);
+    } else if (a == L"--wheel" && i + 1 < argc) {
+      wheel = true;
+      wheelDeg = (float)_wtof(argv[++i]);
+    } else if (a == L"--pivot" && i + 1 < argc) {
+      swscanf_s(argv[++i], L"%f,%f", &pivot[0], &pivot[1]);
+    } else if (a == L"--snapshot" && i + 1 < argc) {
+      snapshot = argv[++i];
+    } else if (a == L"--quick") {
+      quick = true;  // camera: skip the 3 s frame rate measurement
+    } else if (a == L"--mirror") {
+      bp.mirrorX = true;
+    } else if (a == L"--flip") {
+      bp.flipY = true;
+    } else if (a == L"--chroma" && i + 1 < argc) {
       std::wstring c = argv[++i];
       unsigned long rgb = wcstoul(c.c_str() + (c[0] == L'#' ? 1 : 0), nullptr, 16);
       bp.chromaKey = true;
@@ -301,17 +372,67 @@ int wmain(int argc, wchar_t** argv) {
     return 1;
   }
 
-  WindowCapture cap(device.Get(), title, L"", 0, false, kind, monitor);
+  std::unique_ptr<FrameSource> source;
+  if (!camera.empty())
+    source = std::make_unique<CameraCapture>(device.Get(), camera, camW, camH, camFps, 0);
+  else
+    source = std::make_unique<WindowCapture>(device.Get(), title, L"", 0, false, kind, monitor);
+  FrameSource& cap = *source;
   bool got = false;
-  for (int i = 0; i < 100 && !got; ++i) {  // up to ~5 s (search/start run on a worker thread)
+  LARGE_INTEGER f0, f1, qf;
+  QueryPerformanceFrequency(&qf);
+  QueryPerformanceCounter(&f0);
+  for (int i = 0; i < 160 && !got; ++i) {  // up to ~8 s (search/start run on a worker thread)
     got = cap.Update();
     if (!got) Sleep(50);
   }
   if (!got) {
-    printf("FAIL: no frame captured for \"%s\" (is the window open?)\n", Narrow(title).c_str());
+    printf("FAIL: no frame captured for \"%s\"%s\n", Narrow(camera.empty() ? title : camera).c_str(),
+           cap.IsBusy() ? " (camera in use by another program)" : "");
     return 2;
   }
+  if (!camera.empty() && !snapshot.empty()) {
+    DeleteFileW(snapshot.c_str());
+    cap.RequestSnapshot(snapshot);
+    int waited = 0;
+    while (GetFileAttributesW(snapshot.c_str()) == INVALID_FILE_ATTRIBUTES && waited < 3000) {
+      cap.Update();
+      Sleep(10);
+      waited += 10;
+    }
+    printf("Snapshot: %s after %d ms\n", GetFileAttributesW(snapshot.c_str()) != INVALID_FILE_ATTRIBUTES ? "written" : "MISSING", waited);
+  }
+  if (!camera.empty() && !quick) {
+    QueryPerformanceCounter(&f1);
+    printf("Camera: first frame after %.0f ms, %ux%u\n", (f1.QuadPart - f0.QuadPart) * 1000.0 / qf.QuadPart,
+           cap.Width(), cap.Height());
+    int updates = 0;
+    for (int i = 0; i < 300; ++i) {  // 3 s, like a render loop at 100 Hz
+      updates += cap.Update();
+      Sleep(10);
+    }
+    printf("Camera: %d new frames in 3 s seen by the render loop, worker measures %d fps\n", updates,
+           cap.MeasuredFps());
+  }
   UINT w = cap.Width(), h = cap.Height();
+  bp.srcSize[0] = (float)w;
+  bp.srcSize[1] = (float)h;
+  if (wheel && bp.maskCount >= 3) {  // same geometry as the layer (src/crop.h)
+    PanelConfig pc;
+    pc.mask.assign(bp.mask, bp.mask + bp.maskCount * 2);
+    pc.wheelFollow = true;
+    pc.wheelPivot[0] = pivot[0];
+    pc.wheelPivot[1] = pivot[1];
+    EffectiveCrop(pc, w, h, crop);
+    RotateMask(pc, wheelDeg, w, h, bp.mask);
+    printf("Wheel %.1f deg: crop %.4f %.4f %.4f %.4f\n", wheelDeg, crop[0], crop[1], crop[2], crop[3]);
+  }
+  bp.uvRect[0] = crop[0];
+  bp.uvRect[1] = crop[1];
+  bp.uvRect[2] = 1.0f - crop[0] - crop[2];
+  bp.uvRect[3] = 1.0f - crop[1] - crop[3];
+  w = std::max<UINT>(16, (UINT)(w * bp.uvRect[2] + 0.5f));
+  h = std::max<UINT>(16, (UINT)(h * bp.uvRect[3] + 0.5f));
 
   Blitter blitter;
   if (!blitter.Init(device.Get())) {

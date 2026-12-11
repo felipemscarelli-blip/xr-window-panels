@@ -241,7 +241,43 @@ static void LoadPanels(const Ini& ini, const Ini& anchors, const std::wstring& a
     pc.windowTitle = ini.Get(sec, L"Window");
     pc.processName = ini.Get(sec, L"Process");
     pc.monitor = ini.Get(sec, L"Monitor");
-    if (pc.windowTitle.empty() && pc.processName.empty() && pc.monitor.empty()) continue;
+    pc.camera = ini.Get(sec, L"Camera");
+    if (pc.windowTitle.empty() && pc.processName.empty() && pc.monitor.empty() && pc.camera.empty()) continue;
+    pc.cameraWidth = ini.GetInt(sec, L"CameraWidth", pc.cameraWidth);
+    pc.cameraHeight = ini.GetInt(sec, L"CameraHeight", pc.cameraHeight);
+    pc.cameraFps = ini.GetInt(sec, L"CameraFps", pc.cameraFps);
+    const wchar_t* cropKeys[4] = {L"CropLeft", L"CropTop", L"CropRight", L"CropBottom"};
+    for (int k = 0; k < 4; ++k) pc.crop[k] = std::clamp(ini.GetFloat(sec, cropKeys[k], 0) / 100.0f, 0.0f, 0.45f);
+    pc.mirror = ini.GetBool(sec, L"Mirror", false);
+    pc.flip = ini.GetBool(sec, L"Flip", false);
+    {
+      // Mask=x,y;x,y;... (0..1, up to 32 points)
+      std::wstring m = ini.Get(sec, L"Mask");
+      size_t pos = 0;
+      while (pos < m.size() && pc.mask.size() < 64) {
+        size_t end = m.find(L';', pos);
+        if (end == std::wstring::npos) end = m.size();
+        float x = 0, y = 0;
+        if (swscanf_s(m.substr(pos, end - pos).c_str(), L"%f,%f", &x, &y) == 2) {
+          pc.mask.push_back(std::clamp(x, 0.0f, 1.0f));
+          pc.mask.push_back(std::clamp(y, 0.0f, 1.0f));
+        }
+        pos = end + 1;
+      }
+      if (pc.mask.size() < 6) pc.mask.clear();  // fewer than 3 points: no polygon
+      pc.maskFeather = std::clamp(ini.GetFloat(sec, L"MaskFeather", 0), 0.0f, 100.0f);
+      pc.wheelFollow = !pc.mask.empty() && ini.GetBool(sec, L"WheelFollow", false);
+      float px = -1, py = -1;
+      if (swscanf_s(ini.Get(sec, L"WheelPivot").c_str(), L"%f,%f", &px, &py) == 2) {
+        pc.wheelPivot[0] = std::clamp(px, 0.0f, 1.0f);
+        pc.wheelPivot[1] = std::clamp(py, 0.0f, 1.0f);
+      }
+      pc.wheelRange = std::clamp(ini.GetFloat(sec, L"WheelRange", pc.wheelRange), 90.0f, 3600.0f);
+      pc.wheelInvert = ini.GetBool(sec, L"WheelInvert", false);
+      pc.wheelDelayMs = std::clamp(ini.GetFloat(sec, L"WheelDelay", pc.wheelDelayMs), 0.0f, 500.0f);
+    }
+    pc.showWhen = std::clamp(ini.GetInt(sec, L"ShowWhen", 0), 0, 3);
+    pc.lookDownDeg = std::clamp(ini.GetFloat(sec, L"LookDownDeg", pc.lookDownDeg), 0.0f, 80.0f);
     pc.enabled = ini.GetBool(sec, L"Enabled", true);
     pc.x = ini.GetFloat(sec, L"X", pc.x);
     pc.y = ini.GetFloat(sec, L"Y", pc.y);

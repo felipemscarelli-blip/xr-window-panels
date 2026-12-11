@@ -22,6 +22,7 @@
 #include <openxr/openxr_platform.h>
 #include <openxr/openxr_loader_negotiation.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -35,8 +36,10 @@
 #include <vector>
 
 #include "blitter.h"
+#include "camera.h"
 #include "capture.h"
 #include "config.h"
+#include "crop.h"
 #include "d3d12bridge.h"
 #include "log.h"
 #include "shared.h"
@@ -267,7 +270,7 @@ static ConfigWorker& g_configWorker = *new ConfigWorker;
 
 struct Panel {
   PanelConfig cfg;
-  std::unique_ptr<WindowCapture> capture;
+  std::unique_ptr<FrameSource> capture;  // window, monitor or camera
   XrSwapchain swapchain = XR_NULL_HANDLE;
   UINT scWidth = 0, scHeight = 0;
   std::vector<ComPtr<ID3D11RenderTargetView>> rtvs;
@@ -284,6 +287,14 @@ struct Panel {
   int64_t highlightUntil = 0;   // QPC time; border shown while selected via the control app
   XrPosef anchor{{0, 0, 0, 1}, {0, 0, 0}};
   XrSpace anchorSpace = XR_NULL_HANDLE;  // space the anchor is expressed in (null = LOCAL)
+  // ShowWhen: fade in/out (0..1) instead of popping; lookingDown keeps its state between thresholds.
+  float fade = 1.0f;
+  bool lookingDown = false;
+};
+
+struct WheelSample {
+  int64_t t = 0;  // QPC
+  float pos = 0;  // -1..1
 };
 
 struct SessionState {
@@ -305,6 +316,11 @@ struct SessionState {
   int toggleAllSeq = 0;
   int selectSeq = 0;
   bool saveRecenter = false;
+  int64_t lastShowUpdate = 0;  // QPC time of the last ShowWhen update
+  int32_t snapshotSeq = 0;     // last camera snapshot request handled (shared memory)
+  WheelSample wheel[256];      // steering wheel history (ring), about 0.25-1 s depending on the wheel
+  int wheelHead = 0, wheelCount = 0;
+  int64_t lastWheelTime = 0;
   std::vector<std::unique_ptr<Panel>> panels;
   std::vector<XrCompositionLayerQuad> quads;
   std::vector<const XrCompositionLayerBaseHeader*> layers;  // reused every frame
@@ -407,10 +423,39 @@ static bool EnsureSwapchain(SessionState& s, Panel& p, UINT w, UINT h) {
   return true;
 }
 
+// Swapchain size for a source: the source minus the cropped edges.
+static void CroppedSize(const float crop[4], UINT w, UINT h, UINT& cw, UINT& ch) {
+  cw = std::max<UINT>(16, (UINT)std::lround(w * (1.0f - crop[0] - crop[2])));
+  ch = std::max<UINT>(16, (UINT)std::lround(h * (1.0f - crop[1] - crop[3])));
+}
+
+// Steering wheel position (-1..1) at QPC time t, from the history the control app wrote. Between
+// two readings close together it interpolates; across a gap (the wheel was still) it holds.
+static float WheelPosAt(const SessionState& s, int64_t t) {
+  if (s.wheelCount == 0) return 0.0f;
+  const int n = (int)std::size(s.wheel);
+  auto at = [&](int k) -> const WheelSample& { return s.wheel[(s.wheelHead - 1 - k + n) % n]; };  // 0 = newest
+  if (t >= at(0).t) return at(0).pos;
+  for (int k = 1; k < s.wheelCount; ++k) {
+    const WheelSample& older = at(k);
+    if (older.t > t) continue;
+    const WheelSample& newer = at(k - 1);
+    const int64_t gap = newer.t - older.t;
+    if (gap <= 0 || gap > QpcFreq() / 20) return older.pos;
+    const float f = (float)(t - older.t) / (float)gap;
+    return older.pos + (newer.pos - older.pos) * f;
+  }
+  return at(s.wheelCount - 1).pos;
+}
+
 // Returns true when the panel was drawn (false = retry next frame).
 static bool RenderPanel(SessionState& s, Panel& p) {
-  WindowCapture& cap = *p.capture;
-  if (!EnsureSwapchain(s, p, cap.Width(), cap.Height())) return false;
+  FrameSource& cap = *p.capture;
+  float crop[4];
+  EffectiveCrop(p.cfg, cap.Width(), cap.Height(), crop);
+  UINT cw, ch;
+  CroppedSize(crop, cap.Width(), cap.Height(), cw, ch);
+  if (!EnsureSwapchain(s, p, cw, ch)) return false;
 
   if (p.srvGeneration != cap.Generation() || !p.srv) {
     p.srv.Reset();
@@ -429,12 +474,32 @@ static bool RenderPanel(SessionState& s, Panel& p) {
     const size_t imageCount = s.d3d12 ? p.images12.size() : p.rtvs.size();
     if (XR_SUCCEEDED(g_next.WaitSwapchainImage(p.swapchain, &wi)) && index < imageCount) {
       BlitParams bp;
-      bp.opacity = p.cfg.opacity;
+      bp.opacity = p.cfg.opacity * p.fade;
       bp.useSourceAlpha = p.cfg.useWindowAlpha;
       bp.chromaKey = p.cfg.chromaKey;
       memcpy(bp.keyColor, p.cfg.keyColor, sizeof(bp.keyColor));
       bp.keyTolerance = p.cfg.keyTolerance;
       bp.srgbTarget = s.srgbFormat;
+      const float* cr = crop;
+      bp.uvRect[0] = cr[0];
+      bp.uvRect[1] = cr[1];
+      bp.uvRect[2] = 1.0f - cr[0] - cr[2];
+      bp.uvRect[3] = 1.0f - cr[1] - cr[3];
+      bp.mirrorX = p.cfg.mirror;
+      bp.flipY = p.cfg.flip;
+      bp.maskCount = (int)std::min<size_t>(p.cfg.mask.size() / 2, BlitParams::kMaxMaskPoints);
+      if (bp.maskCount > 0 && p.cfg.wheelFollow) {
+        // The wheel as it was when this camera frame was taken: the frame's arrival minus the delay.
+        int64_t t = cap.FrameTime();
+        if (t == 0) t = QpcNow();
+        t -= (int64_t)(p.cfg.wheelDelayMs * (double)QpcFreq() / 1000.0);
+        RotateMask(p.cfg, WheelDegrees(p.cfg, WheelPosAt(s, t)), cap.Width(), cap.Height(), bp.mask);
+      } else if (bp.maskCount > 0) {
+        memcpy(bp.mask, p.cfg.mask.data(), bp.maskCount * 2 * sizeof(float));
+      }
+      bp.maskFeather = p.cfg.maskFeather;
+      bp.srcSize[0] = (float)cap.Width();
+      bp.srcSize[1] = (float)cap.Height();
       if (p.highlightUntil != 0) bp.borderPx = std::max(4u, std::min(p.scWidth, p.scHeight) / 60);
       if (s.d3d12) {
         s.d3d12->BeginDraw(p.target12);
@@ -504,10 +569,15 @@ static void ApplyConfig(SessionState& s, const Config& cfg) {
       }
     }
     if (recenterAll) panel->pendingRecenter = true;
+    if (pc.showWhen != panel->cfg.showWhen) panel->fade = pc.showWhen == 0 ? 1.0f : 0.0f;
     panel->cfg = pc;
     if (pc.enabled && !panel->capture) {
-      panel->capture = std::make_unique<WindowCapture>(s.device.Get(), pc.windowTitle, pc.processName,
-                                                       pc.maxFps, pc.showCursor, pc.windowKind, pc.monitor);
+      if (!pc.camera.empty())
+        panel->capture = std::make_unique<CameraCapture>(s.device.Get(), pc.camera, pc.cameraWidth, pc.cameraHeight,
+                                                         pc.cameraFps, pc.maxFps);
+      else
+        panel->capture = std::make_unique<WindowCapture>(s.device.Get(), pc.windowTitle, pc.processName,
+                                                         pc.maxFps, pc.showCursor, pc.windowKind, pc.monitor);
     }
     if (panel->capture) panel->capture->SetMaxFps(pc.maxFps);
     if (highlight) {
@@ -586,6 +656,46 @@ static XrPosef PanelPose(const Panel& p) {
   return pose;
 }
 
+// Panels with ShowWhen fade in while you look down and/or hold the "hold to show" shortcut.
+static void UpdateShowWhen(SessionState& s, XrTime displayTime, int64_t now) {
+  const float dt = s.lastShowUpdate ? (float)(now - s.lastShowUpdate) / (float)QpcFreq() : 0.0f;
+  s.lastShowUpdate = now;
+  bool anyLook = false, anyWhen = false;
+  for (auto& p : s.panels) {
+    anyWhen |= p->cfg.showWhen != 0;
+    anyLook |= (p->cfg.showWhen & 1) != 0;
+  }
+  if (!anyWhen) return;
+
+  float pitchDeg = 0;  // head pitch, negative = looking down
+  bool havePitch = false;
+  if (anyLook) {
+    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+    if (XR_SUCCEEDED(g_next.LocateSpace(s.viewSpace, s.localSpace, displayTime, &loc)) &&
+        (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
+      XrVector3f fwd = Rotate(loc.pose.orientation, {0, 0, -1});  // LOCAL is gravity aligned: +Y up
+      pitchDeg = std::asin(std::clamp(fwd.y, -1.0f, 1.0f)) / kDegToRad;
+      havePitch = true;
+    }
+  }
+  const bool hold = g_shared && g_shared->holdShow != 0;
+  const float step = std::min(1.0f, dt / 0.15f);  // 0.15 s fade
+  for (auto& pp : s.panels) {
+    Panel& p = *pp;
+    if (p.cfg.showWhen == 0) continue;
+    if (havePitch) {  // hysteresis: 5 degrees between showing and hiding
+      if (pitchDeg < -p.cfg.lookDownDeg) p.lookingDown = true;
+      else if (pitchDeg > -(p.cfg.lookDownDeg - 5.0f)) p.lookingDown = false;
+    }
+    const bool want = ((p.cfg.showWhen & 1) && p.lookingDown) || ((p.cfg.showWhen & 2) && hold);
+    const float target = want ? 1.0f : 0.0f;
+    if (p.fade != target) {
+      p.fade = target > p.fade ? std::min(target, p.fade + step) : std::max(target, p.fade - step);
+      p.needsRedraw = true;
+    }
+  }
+}
+
 static void WriteStatus(SessionState& s) {
   if (!g_shared) return;
   int n = 0;
@@ -595,9 +705,12 @@ static void WriteStatus(SessionState& s) {
     SharedPanelStatus& st = g_shared->panels[n++];
     wcsncpy_s(st.section, p.cfg.section.c_str(), _TRUNCATE);
     if (!p.cfg.enabled || !p.capture) st.state = kStateDisabled;
+    else if (p.capture->IsBusy()) st.state = kStateBusy;
     else if (!p.capture->IsCapturing()) st.state = kStateSearching;
+    else if (!s.visible) st.state = kStateHidden;
+    else if (p.cfg.showWhen != 0 && p.fade <= 0.0f) st.state = kStateStandby;
     else if (!p.hasContent) st.state = kStateCapturing;
-    else st.state = s.visible ? kStateShowing : kStateHidden;
+    else st.state = kStateShowing;
     st.width = (int32_t)p.scWidth;
     st.height = (int32_t)p.scHeight;
     st.fps = p.capture ? p.capture->MeasuredFps() : 0;
@@ -617,7 +730,23 @@ static void UpdateSession(SessionState& s, XrTime displayTime) {
     s.nextStatus = now + QpcFreq() / 2;
     WriteStatus(s);
   }
+  if (g_shared && g_shared->snapshotSeq != s.snapshotSeq) {  // crop editor in the control app
+    s.snapshotSeq = g_shared->snapshotSeq;
+    const std::wstring sec(g_shared->snapshotSection, wcsnlen(g_shared->snapshotSection, 32));
+    for (auto& p : s.panels)
+      if (p->cfg.section == sec && p->capture) p->capture->RequestSnapshot(DataDir() + L"\\camera_snapshot.bmp");
+  }
+  if (g_shared) {  // steering wheel reading from the control app (version 5)
+    const int64_t wt = g_shared->wheelTime;
+    if (wt != 0 && wt != s.lastWheelTime) {
+      s.lastWheelTime = wt;
+      s.wheel[s.wheelHead] = {wt, std::clamp((float)g_shared->wheelPos, -1.0f, 1.0f)};
+      s.wheelHead = (s.wheelHead + 1) % (int)std::size(s.wheel);
+      s.wheelCount = std::min(s.wheelCount + 1, (int)std::size(s.wheel));
+    }
+  }
   if (!s.visible) return;  // hidden: no capture or GPU work at all
+  UpdateShowWhen(s, displayTime, now);
 
   for (auto& pp : s.panels) {  // end of the selection highlight: redraw without border
     if (pp->highlightUntil != 0 && now >= pp->highlightUntil) {
@@ -637,7 +766,7 @@ static void UpdateSession(SessionState& s, XrTime displayTime) {
       continue;
     }
     if (p.needsRedraw || !p.hasContent) p.renderPending = true;
-    anyRender |= p.renderPending;
+    anyRender |= p.renderPending && p.fade > 0.0f;  // faded out: nothing to draw until it comes back
   }
   if (!anyRender) return;  // nothing changed: no D3D work this frame
 
@@ -647,7 +776,7 @@ static void UpdateSession(SessionState& s, XrTime displayTime) {
   if (s.ourState) s.ctx->SwapDeviceContextState(s.ourState.Get(), &previous);
   for (auto& pp : s.panels) {
     Panel& p = *pp;
-    if (!p.renderPending) continue;
+    if (!p.renderPending || p.fade <= 0.0f) continue;
     if (RenderPanel(s, p)) {
       p.renderPending = false;
       p.needsRedraw = false;
@@ -661,7 +790,7 @@ static void AppendLayers(SessionState& s) {
   if (!s.visible) return;
   for (auto& pp : s.panels) {
     Panel& p = *pp;
-    if (!p.capture || !p.hasContent || p.swapchain == XR_NULL_HANDLE) continue;
+    if (!p.capture || !p.hasContent || p.swapchain == XR_NULL_HANDLE || p.fade <= 0.0f) continue;
     XrCompositionLayerQuad q{XR_TYPE_COMPOSITION_LAYER_QUAD};
     q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;  // premultiplied
     q.space = p.anchorSpace != XR_NULL_HANDLE ? p.anchorSpace : s.localSpace;
@@ -671,6 +800,26 @@ static void AppendLayers(SessionState& s) {
     q.subImage.imageArrayIndex = 0;
     q.pose = PanelPose(p);
     q.size = {p.cfg.widthM, p.cfg.widthM * (float)p.scHeight / (float)p.scWidth};
+    if (p.cfg.wheelFollow && p.cfg.mask.size() >= 6) {
+      // Turning with the wheel the panel covers the whole circle the polygon sweeps. Width still
+      // means the polygon's width, and the polygon stays where it was: the wheel keeps its size
+      // and place when the option is switched on.
+      const UINT w = p.capture->Width(), h = p.capture->Height();
+      float poly[4], swept[4];
+      PolygonCrop(p.cfg, w, h, poly);
+      WheelCrop(p.cfg, w, h, swept);
+      const float polyW = w * (1 - poly[0] - poly[2]), sweptW = w * (1 - swept[0] - swept[2]);
+      if (polyW > 0 && sweptW > 0) {
+        const float mpp = p.cfg.widthM / polyW;  // meters per camera pixel
+        q.size = {sweptW * mpp, sweptW * mpp * (float)p.scHeight / (float)p.scWidth};
+        float dx = w * ((swept[0] + (1 - swept[2])) - (poly[0] + (1 - poly[2]))) * 0.5f;
+        float dy = h * ((swept[1] + (1 - swept[3])) - (poly[1] + (1 - poly[3]))) * 0.5f;
+        if (p.cfg.mirror) dx = -dx;
+        if (p.cfg.flip) dy = -dy;
+        const XrVector3f off = Rotate(q.pose.orientation, {dx * mpp, -dy * mpp, 0});
+        q.pose.position = {q.pose.position.x + off.x, q.pose.position.y + off.y, q.pose.position.z + off.z};
+      }
+    }
     s.quads.push_back(q);
   }
   // s.quads is not modified again until the next frame, so these pointers stay valid.
@@ -712,6 +861,7 @@ static bool InitSessionState(SessionState& s, ID3D11Device* device) {
 
 static bool InitSessionCommon(SessionState& s) {
   if (!s.blitter.Init(s.device.Get())) return false;
+  if (g_shared) s.snapshotSeq = g_shared->snapshotSeq;  // ignore requests from before this session
 
   XrReferenceSpaceCreateInfo rs{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
   rs.poseInReferenceSpace = {{0, 0, 0, 1}, {0, 0, 0}};

@@ -39,6 +39,31 @@ std::vector<MonitorInfo> ListMonitors();
 // Monitor by device name (case-insensitive), or nullptr.
 HMONITOR FindMonitor(const std::wstring& device);
 
+// Anything a panel can show: a window, a monitor or a camera. All methods except the destructor
+// are called on the render thread and never block.
+class FrameSource {
+ public:
+  virtual ~FrameSource() = default;
+  virtual void SetMaxFps(int fps) = 0;
+  // Returns true when Texture() received new content.
+  virtual bool Update() = 0;
+  // Lock the shared texture for the consumer device (non-blocking).
+  virtual bool BeginRead() = 0;
+  virtual void EndRead() = 0;
+  virtual ID3D11Texture2D* Texture() const = 0;  // nullptr while there is nothing to show
+  virtual UINT Width() const = 0;
+  virtual UINT Height() const = 0;
+  virtual uint64_t Generation() const = 0;  // changes when Texture() is a different texture
+  virtual bool IsCapturing() const = 0;
+  virtual int MeasuredFps() const = 0;
+  virtual bool IsBusy() const { return false; }  // device in use by another program (cameras)
+  // Saves the next frame as a 32-bit BMP (cameras; written off the render thread).
+  virtual void RequestSnapshot(const std::wstring& path) { (void)path; }
+  // QueryPerformanceCounter time the frame now in Texture() arrived (cameras; 0 = unknown).
+  // Valid between BeginRead and EndRead.
+  virtual int64_t FrameTime() const { return 0; }
+};
+
 // Captures one desktop window with Windows.Graphics.Capture.
 //
 // Performance design (the render thread must never stall):
@@ -47,30 +72,25 @@ HMONITOR FindMonitor(const std::wstring& device);
 //  * Capture uses its own D3D11 device (same GPU); frames are copied into a shared
 //    keyed-mutex texture opened on the game's device. Mutex waits use timeout 0.
 //  * Copies are rate-limited by maxFps; only new content triggers work.
-class WindowCapture {
+class WindowCapture : public FrameSource {
  public:
   WindowCapture(ID3D11Device* consumerDevice, std::wstring titleSubstring, std::wstring processName,
                 int maxFps, bool showCursor = false, int windowKind = kAnyWindow,
                 std::wstring monitor = L"");  // monitor device name: capture that monitor instead of a window
-  ~WindowCapture();
+  ~WindowCapture() override;
   WindowCapture(const WindowCapture&) = delete;
   WindowCapture& operator=(const WindowCapture&) = delete;
 
-  void SetMaxFps(int fps);
-
-  // Render thread. Returns true when Texture() received new content. Never blocks.
-  bool Update();
-
-  // Lock the shared texture for the consumer device (non-blocking).
-  bool BeginRead();
-  void EndRead();
-
-  ID3D11Texture2D* Texture() const { return m_consumerTex.Get(); }  // nullptr when no window
-  UINT Width() const { return m_width; }
-  UINT Height() const { return m_height; }
-  uint64_t Generation() const { return m_generation; }
-  bool IsCapturing() const { return m_active; }
-  int MeasuredFps() const { return m_fps; }
+  void SetMaxFps(int fps) override;
+  bool Update() override;
+  bool BeginRead() override;
+  void EndRead() override;
+  ID3D11Texture2D* Texture() const override { return m_consumerTex.Get(); }  // nullptr when no window
+  UINT Width() const override { return m_width; }
+  UINT Height() const override { return m_height; }
+  uint64_t Generation() const override { return m_generation; }
+  bool IsCapturing() const override { return m_active; }
+  int MeasuredFps() const override { return m_fps; }
 
  private:
   void WorkerLoop(std::stop_token st);

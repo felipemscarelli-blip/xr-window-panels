@@ -64,6 +64,15 @@ namespace XRWindowPanels
         public int HatMin, HatMax;
         public readonly HashSet<int> Pressed = new HashSet<int>();  // HID button usages (1-based)
         public int Pov = -1;              // hundredths of a degree, -1 = centered
+        public readonly List<HidAxis> Axes = new List<HidAxis>();  // X, Y, Z, Rx, Ry, Rz, slider, dial
+    }
+
+    class HidAxis
+    {
+        public ushort Usage;              // 0x30 X ... 0x37 dial
+        public int Min, Max, Bits;
+        public float Pos;                 // -1..1 of the logical range
+        public bool Seen;                 // a report carried it
     }
 
     static class RawHid
@@ -73,6 +82,7 @@ namespace XRWindowPanels
         static SinkWindow _window;
 
         public static event Action<HidDevice> Changed;  // fired on every report (diagnostics)
+        public static event Action<HidDevice> AxesChanged;  // a report carried axis values
         public static ICollection<HidDevice> Devices { get { return _devices.Values; } }
 
         class SinkWindow : NativeWindow
@@ -168,6 +178,16 @@ namespace XRWindowPanels
                 d.HatMax = BitConverter.ToInt32(caps, 44);
             }
 
+            // Axes (the steering wheel turns the camera crop): logical range of each one.
+            for (ushort u = 0x30; u <= 0x37; u++)
+            {
+                capsLen = 4;
+                if (InputNative.HidP_GetSpecificValueCaps(InputNative.HidP_Input, 1, 0, u, caps, ref capsLen, d.Preparsed) != InputNative.HIDP_STATUS_SUCCESS || capsLen == 0) continue;
+                var ax = new HidAxis { Usage = u, Min = BitConverter.ToInt32(caps, 40), Max = BitConverter.ToInt32(caps, 44), Bits = BitConverter.ToUInt16(caps, 18) };
+                if (ax.Max <= ax.Min && ax.Bits > 0 && ax.Bits < 32) { ax.Min = 0; ax.Max = (1 << ax.Bits) - 1; }  // unsigned range read as signed
+                if (ax.Max > ax.Min) d.Axes.Add(ax);
+            }
+
             d.Name = FriendlyName(h, d.Vid, d.Pid);
             _devices[h] = d;
             return d;
@@ -230,6 +250,19 @@ namespace XRWindowPanels
                 }
             }
             if (changed && Changed != null) Changed(d);
+            bool moved = false;
+            foreach (var ax in d.Axes)
+            {
+                uint v;
+                if (InputNative.HidP_GetUsageValue(InputNative.HidP_Input, 1, 0, ax.Usage, out v, d.Preparsed, report, len) != InputNative.HIDP_STATUS_SUCCESS) continue;
+                long iv = (long)v;
+                if (ax.Min < 0 && ax.Bits > 0 && ax.Bits < 32 && (iv & (1L << (ax.Bits - 1))) != 0) iv -= 1L << ax.Bits;  // signed field
+                float pos = (float)(2.0 * (iv - ax.Min) / ((long)ax.Max - ax.Min) - 1.0);
+                ax.Pos = Math.Max(-1f, Math.Min(1f, pos));
+                ax.Seen = true;
+                moved = true;
+            }
+            if (moved && AxesChanged != null) AxesChanged(d);
         }
 
         public static bool AnyDown(ushort vid, ushort pid, int button, int povDir)
@@ -391,6 +424,7 @@ namespace XRWindowPanels
     {
         public string Id, Label;
         public bool Repeat;  // keeps firing while held
+        public bool Hold;    // also fires "<id>:up" when released
         public ActionDef(string id, string label, bool repeat) { Id = id; Label = label; Repeat = repeat; }
 
         public static readonly ActionDef[] All =
@@ -401,6 +435,7 @@ namespace XRWindowPanels
             new ActionDef("nextPanel",  L.T("Next panel", "Próximo painel"),                   false),
             new ActionDef("prevPanel",  L.T("Previous panel", "Painel anterior"),                  false),
             new ActionDef("nextProfile",L.T("Next profile (pins it)", "Próximo perfil (fixa o perfil)"), false),
+            new ActionDef("holdShow",   L.T("Show while held (panels set to it)", "Mostrar enquanto segura (painéis com essa opção)"), false) { Hold = true },
             new ActionDef("togglePanel",L.T("Enable / disable selected panel", "Ativar / desativar painel selecionado"), false),
             new ActionDef("up",         L.T("Move up", "Mover para cima"),                  true),
             new ActionDef("down",       L.T("Move down", "Mover para baixo"),                 true),
@@ -457,6 +492,111 @@ namespace XRWindowPanels
         }
     }
 
+    // ------------------------------------------------------------------ Steering wheel
+    // Position of the steering wheel axis for camera crops that turn with the wheel. Read in the
+    // background through Raw Input (works while the game has focus). The device and axis come from
+    // "Detect wheel"; until then the first base of a known wheel maker, axis X.
+    static class Wheel
+    {
+        public static ushort Vid, Pid, Usage;   // chosen wheel (0 = automatic)
+        public static float Pos;                // -1..1, 0 = centered
+        public static bool Valid;               // a reading arrived
+        public static long Time;                // Stopwatch / QueryPerformanceCounter time of Pos
+        public static event Action Moved;
+        public static event Action<string> Detected;  // device name, or null when nothing moved
+
+        static readonly ushort[] KnownMakers = { 0x3670 /*Simagic*/, 0x0EB7 /*Fanatec*/, 0x346E /*Moza*/, 0x046D /*Logitech*/,
+                                                 0x044F /*Thrustmaster*/, 0x16D0 /*Simucube*/, 0x2433 /*Asetek*/, 0x3416 /*Cammus*/ };
+        static bool _init, _detecting;
+        static readonly Dictionary<string, float> _start = new Dictionary<string, float>();
+        static Timer _detectTimer;
+
+        public static void Init()
+        {
+            if (_init) return;
+            _init = true;
+            RawHid.Init();
+            RawHid.AxesChanged += OnAxes;
+        }
+
+        public static HidDevice Device()
+        {
+            foreach (var d in RawHid.Devices)
+                if (Vid != 0 ? d.Vid == Vid && d.Pid == Pid : Array.IndexOf(KnownMakers, d.Vid) >= 0 && d.Axes.Exists(a => a.Usage == 0x30)) return d;
+            return null;
+        }
+
+        public static string DeviceName()
+        {
+            var d = Device();
+            if (d != null) return d.Name;
+            return Vid != 0 ? RawHid.NameOf(Vid, Pid) : null;
+        }
+
+        static void OnAxes(HidDevice d)
+        {
+            if (_detecting) DetectStep(d);
+            if (d != Device()) return;
+            ushort u = Usage != 0 ? Usage : (ushort)0x30;
+            var ax = d.Axes.Find(a => a.Usage == u);
+            if (ax == null || !ax.Seen) return;
+            Pos = ax.Pos;
+            Valid = true;
+            Time = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (Moved != null) Moved();
+        }
+
+        // Detect: the first axis that moves a tenth of its range while the wheel is turned.
+        public static void StartDetect()
+        {
+            Init();
+            _start.Clear();
+            foreach (var d in RawHid.Devices)
+                foreach (var ax in d.Axes) if (ax.Seen) _start[Key(d, ax)] = ax.Pos;
+            _detecting = true;
+            if (_detectTimer == null)
+            {
+                _detectTimer = new Timer { Interval = 15000 };
+                _detectTimer.Tick += delegate { StopDetect(null); };
+            }
+            _detectTimer.Stop();
+            _detectTimer.Start();
+        }
+
+        public static bool Detecting { get { return _detecting; } }
+
+        static string Key(HidDevice d, HidAxis ax) { return d.Handle.ToInt64() + ":" + ax.Usage; }
+
+        static void DetectStep(HidDevice d)
+        {
+            foreach (var ax in d.Axes)
+            {
+                if (!ax.Seen) continue;
+                string k = Key(d, ax);
+                float s0;
+                if (!_start.TryGetValue(k, out s0)) { _start[k] = ax.Pos; continue; }
+                if (Math.Abs(ax.Pos - s0) < 0.2f) continue;  // a tenth of the range (span 2): 90° of a 900° wheel
+                Vid = d.Vid; Pid = d.Pid; Usage = ax.Usage;
+                StopDetect(d.Name);
+                return;
+            }
+        }
+
+        public static void StopDetect(string result)
+        {
+            if (!_detecting) return;
+            _detecting = false;
+            if (_detectTimer != null) _detectTimer.Stop();
+            if (Detected != null) Detected(result);
+        }
+
+        public static string AxisName(ushort u)
+        {
+            string[] names = { "X", "Y", "Z", "Rx", "Ry", "Rz", "Slider", "Dial" };
+            return u >= 0x30 && u <= 0x37 ? names[u - 0x30] : u.ToString();
+        }
+    }
+
     // ------------------------------------------------------------------ Poller
     class InputPoller : IDisposable
     {
@@ -496,6 +636,10 @@ namespace XRWindowPanels
                 {
                     st.NextRepeat = now + 60;
                     Fire(kv.Key);
+                }
+                else if (!down && st.Down && ActionDef.Get(kv.Key).Hold)
+                {
+                    Fire(kv.Key + ":up");
                 }
                 st.Down = down;
             }

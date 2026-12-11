@@ -4,6 +4,7 @@
 
 #include <d3dcompiler.h>
 
+#include <algorithm>
 #include <cstring>
 
 using Microsoft::WRL::ComPtr;
@@ -17,7 +18,36 @@ cbuffer Params : register(b0) {
   float3 keyColor; float keyTolerance;
   float opacity; float chromaKey; float srgbTarget; float useSourceAlpha;
   float2 border; float2 pad;  // border thickness in UV units (0 = none)
+  float4 uvRect;              // crop: source x, y, width, height
+  float2 flip; float2 pad2;   // mirror x, flip y
+  float4 maskInfo;            // point count, feather (px), source width, source height
+  float4 maskPts[16];         // up to 32 points, two per float4, 0..1 of the source
 };
+
+float2 MaskPoint(int i) {
+  float4 v = maskPts[i / 2];
+  return (i % 2 == 0 ? v.xy : v.zw) * maskInfo.zw;
+}
+
+// 1 inside the polygon, 0 outside, with an anti-aliased (or feathered) edge. p in source pixels.
+float MaskAlpha(float2 p) {
+  int n = (int)maskInfo.x;
+  if (n < 3) return 1;
+  bool inside = false;
+  float dmin = 1e9;
+  float2 a = MaskPoint(n - 1);
+  [loop] for (int i = 0; i < 32; i++) {
+    if (i >= n) break;
+    float2 b = MaskPoint(i);
+    if (((a.y > p.y) != (b.y > p.y)) && (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)) inside = !inside;
+    float2 ab = b - a;
+    float t = saturate(dot(p - a, ab) / max(dot(ab, ab), 1e-6));
+    dmin = min(dmin, length(p - a - ab * t));
+    a = b;
+  }
+  float sd = inside ? dmin : -dmin;
+  return maskInfo.y > 0 ? saturate(sd / maskInfo.y) : saturate(sd + 0.5);
+}
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 
 VSOut VSMain(uint id : SV_VertexID) {
@@ -35,8 +65,12 @@ float4 PSMain(VSOut i) : SV_Target {
   if (border.x > 0 && (any(i.uv < border) || any(i.uv > 1 - border))) {
     return float4(1.0, 0.75, 0.0, 1.0);  // highlight (amber), opaque
   }
-  float4 c = src.Sample(smp, i.uv);
-  float a = opacity;
+  float2 uv = i.uv;
+  if (flip.x > 0.5) uv.x = 1 - uv.x;
+  if (flip.y > 0.5) uv.y = 1 - uv.y;
+  float2 suv = uvRect.xy + uv * uvRect.zw;
+  float4 c = src.Sample(smp, suv);
+  float a = opacity * MaskAlpha(suv * maskInfo.zw);
   if (useSourceAlpha > 0.5) a *= c.a;
   if (chromaKey > 0.5) {
     float d = distance(c.rgb, keyColor);
@@ -56,7 +90,13 @@ struct alignas(16) CBData {
   float useSourceAlpha;
   float border[2];
   float pad[2];
+  float uvRect[4];
+  float flip[2];
+  float pad2[2];
+  float maskInfo[4];
+  float maskPts[BlitParams::kMaxMaskPoints * 2];
 };
+static_assert(sizeof(CBData) % 16 == 0);
 
 static ComPtr<ID3DBlob> Compile(const char* entry, const char* target) {
   ComPtr<ID3DBlob> code, errors;
@@ -112,6 +152,14 @@ void Blitter::Draw(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* src,
     cb.border[0] = (float)p.borderPx / (float)width;
     cb.border[1] = (float)p.borderPx / (float)height;
   }
+  memcpy(cb.uvRect, p.uvRect, sizeof(cb.uvRect));
+  cb.flip[0] = p.mirrorX ? 1.0f : 0.0f;
+  cb.flip[1] = p.flipY ? 1.0f : 0.0f;
+  cb.maskInfo[0] = (float)std::min(p.maskCount, BlitParams::kMaxMaskPoints);
+  cb.maskInfo[1] = p.maskFeather;
+  cb.maskInfo[2] = p.srcSize[0];
+  cb.maskInfo[3] = p.srcSize[1];
+  memcpy(cb.maskPts, p.mask, sizeof(cb.maskPts));
   ctx->UpdateSubresource(m_cb.Get(), 0, nullptr, &cb, 0, 0);
 
   D3D11_VIEWPORT vp{0, 0, (float)width, (float)height, 0, 1};

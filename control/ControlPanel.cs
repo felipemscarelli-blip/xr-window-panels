@@ -1,4 +1,4 @@
-﻿// XR Window Panels - control app.
+// XR Window Panels - control app.
 // Edits %LOCALAPPDATA%\XRWindowPanels\config.ini and pokes the layer through shared memory
 // so changes show up in VR immediately. Shows live status reported by the layer.
 //
@@ -14,6 +14,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -91,6 +92,21 @@ namespace XRWindowPanels
         public string Url = "";                      // web panel: page address
         public int WebWidth = 1280, WebHeight = 720;  // web panel: page size in pixels
         public int WebZoom = 100;                     // web panel: page zoom, %
+        public string Camera = "";                    // camera panel: camera name
+        public int CameraWidth = 1280, CameraHeight = 720, CameraFps = 60;
+        public int CropLeft, CropTop, CropRight, CropBottom;  // % cut from each edge
+        public bool Mirror, Flip;
+        public string Mask = "";                      // camera panel: polygon crop "x,y;x,y;..." (0..1 of the camera image)
+        public int MaskFeather;                       // soft edge of the polygon, camera pixels
+        public bool WheelFollow;                      // the polygon turns with the steering wheel
+        public float WheelPivotX = -1, WheelPivotY = -1;  // center it turns around (0..1 of the camera image, -1 = polygon center)
+        public int WheelRange = 900;                  // wheel rotation lock to lock, degrees
+        public bool WheelInvert;
+        public int WheelDelay = 80;                   // camera delay, ms
+        public int ShowWhen;                          // 0 always, 1 looking down, 2 hold shortcut, 3 either
+        public int LookDownDeg = 25;
+
+        public bool IsCamera { get { return Camera.Length > 0 && !IsWeb; } }
 
         // A web panel captures the control app's own browser window for this panel.
         public bool IsWeb { get { return WebPage.IsHostTitle(Window); } }
@@ -106,6 +122,7 @@ namespace XRWindowPanels
                     return u.Length > 0 ? u : L.T("(type the address)", "(digite o endereço)");
                 }
                 if (Monitor.Length > 0) return Monitors.Label(Monitor);
+                if (IsCamera) return Camera;
                 return Window.Length > 0 ? Window : (Process.Length > 0 ? Process : L.T("(pick a window)", "(escolha uma janela)"));
             }
         }
@@ -156,6 +173,7 @@ namespace XRWindowPanels
         public int RecenterAll, ToggleAll, SelectSeq;
         public bool SaveRecenter;  // remember recenter positions across game sessions
         public bool ReturnFocus;   // control app only: hand focus back to the game after the position buttons
+        public ushort WheelVid, WheelPid, WheelAxis;  // steering wheel for camera crops (0 = automatic)
         public string Selected;  // section highlighted in VR after SelectSeq changes
         public string Pinned = "";  // [Control] Profile=: "" = by game, "*" = default, else a profile name
         public readonly List<string> KnownGames = new List<string>();  // [Control] Games=: games seen with the layer
@@ -236,6 +254,13 @@ namespace XRWindowPanels
             SelectSeq = ReadI(Path, "Control", "SelectSeq", 0);
             SaveRecenter = ReadB(Path, "Control", "SaveRecenter", false);
             ReturnFocus = ReadB(Path, "Control", "ReturnFocus", false);
+            WheelVid = WheelPid = WheelAxis = 0;
+            var wd = Read(Path, "Control", "WheelDevice", "").Split(':');
+            ushort wv, wp;
+            if (wd.Length == 2 && ushort.TryParse(wd[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out wv) &&
+                ushort.TryParse(wd[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out wp)) { WheelVid = wv; WheelPid = wp; }
+            WheelAxis = (ushort)Math.Max(0, Math.Min(0x37, ReadI(Path, "Control", "WheelAxis", 0)));
+            Wheel.Vid = WheelVid; Wheel.Pid = WheelPid; Wheel.Usage = WheelAxis;
             Pinned = Read(Path, "Control", "Profile", "");
             KnownGames.Clear();
             foreach (string g in Read(Path, "Control", "Games", "").Split(';'))
@@ -292,6 +317,28 @@ namespace XRWindowPanels
                 p.WebWidth = ReadI(file, sec, "WebWidth", 1280);
                 p.WebHeight = ReadI(file, sec, "WebHeight", 720);
                 p.WebZoom = ReadI(file, sec, "WebZoom", 100);
+                p.Camera = Read(file, sec, "Camera", "");
+                p.CameraWidth = ReadI(file, sec, "CameraWidth", 1280);
+                p.CameraHeight = ReadI(file, sec, "CameraHeight", 720);
+                p.CameraFps = ReadI(file, sec, "CameraFps", 60);
+                p.CropLeft = ReadI(file, sec, "CropLeft", 0);
+                p.CropTop = ReadI(file, sec, "CropTop", 0);
+                p.CropRight = ReadI(file, sec, "CropRight", 0);
+                p.CropBottom = ReadI(file, sec, "CropBottom", 0);
+                p.Mirror = ReadB(file, sec, "Mirror", false);
+                p.Flip = ReadB(file, sec, "Flip", false);
+                p.Mask = Read(file, sec, "Mask", "");
+                p.MaskFeather = ReadI(file, sec, "MaskFeather", 0);
+                p.WheelFollow = ReadB(file, sec, "WheelFollow", false);
+                var piv = Read(file, sec, "WheelPivot", "").Split(',');
+                float px, py;
+                if (piv.Length == 2 && float.TryParse(piv[0], NumberStyles.Float, CultureInfo.InvariantCulture, out px) &&
+                    float.TryParse(piv[1], NumberStyles.Float, CultureInfo.InvariantCulture, out py)) { p.WheelPivotX = px; p.WheelPivotY = py; }
+                p.WheelRange = ReadI(file, sec, "WheelRange", 900);
+                p.WheelInvert = ReadB(file, sec, "WheelInvert", false);
+                p.WheelDelay = ReadI(file, sec, "WheelDelay", 80);
+                p.ShowWhen = ReadI(file, sec, "ShowWhen", 0);
+                p.LookDownDeg = ReadI(file, sec, "LookDownDeg", 25);
                 list.Add(p);
             }
         }
@@ -331,6 +378,40 @@ namespace XRWindowPanels
                     sb.AppendLine("WebHeight=" + p.WebHeight);
                     sb.AppendLine("WebZoom=" + p.WebZoom);
                 }
+                if (p.IsCamera)
+                {
+                    sb.AppendLine("Camera=" + p.Camera);
+                    sb.AppendLine("CameraWidth=" + p.CameraWidth);
+                    sb.AppendLine("CameraHeight=" + p.CameraHeight);
+                    sb.AppendLine("CameraFps=" + p.CameraFps);
+                }
+                if (p.CropLeft != 0 || p.CropTop != 0 || p.CropRight != 0 || p.CropBottom != 0)
+                {
+                    sb.AppendLine("CropLeft=" + p.CropLeft);
+                    sb.AppendLine("CropTop=" + p.CropTop);
+                    sb.AppendLine("CropRight=" + p.CropRight);
+                    sb.AppendLine("CropBottom=" + p.CropBottom);
+                }
+                if (p.Mirror) sb.AppendLine("Mirror=1");
+                if (p.Flip) sb.AppendLine("Flip=1");
+                if (p.IsCamera && p.Mask.Length > 0)
+                {
+                    sb.AppendLine("Mask=" + p.Mask);
+                    if (p.MaskFeather > 0) sb.AppendLine("MaskFeather=" + p.MaskFeather);
+                    if (p.WheelFollow)
+                    {
+                        sb.AppendLine("WheelFollow=1");
+                        if (p.WheelPivotX >= 0 && p.WheelPivotY >= 0) sb.AppendLine("WheelPivot=" + F(p.WheelPivotX) + "," + F(p.WheelPivotY));
+                        sb.AppendLine("WheelRange=" + p.WheelRange);
+                        if (p.WheelInvert) sb.AppendLine("WheelInvert=1");
+                        sb.AppendLine("WheelDelay=" + p.WheelDelay);
+                    }
+                }
+                if (p.ShowWhen != 0)
+                {
+                    sb.AppendLine("ShowWhen=" + p.ShowWhen);
+                    sb.AppendLine("LookDownDeg=" + p.LookDownDeg);
+                }
             }
         }
 
@@ -350,6 +431,11 @@ namespace XRWindowPanels
             sb.AppendLine("Selected=" + (Selected ?? ""));
             sb.AppendLine("SaveRecenter=" + (SaveRecenter ? 1 : 0));
             sb.AppendLine("ReturnFocus=" + (ReturnFocus ? 1 : 0));
+            if (WheelVid != 0)
+            {
+                sb.AppendLine("WheelDevice=" + WheelVid.ToString("X4") + ":" + WheelPid.ToString("X4"));
+                sb.AppendLine("WheelAxis=" + WheelAxis);
+            }
             sb.AppendLine("Profile=" + Pinned);
             sb.AppendLine("Games=" + string.Join(";", KnownGames.ToArray()));
             WritePanels(sb, Default.Panels);
@@ -508,6 +594,34 @@ namespace XRWindowPanels
             return false;
         }
 
+        // Version 3 layers show "hold to show" panels while this is set.
+        public void SetHoldShow(bool held)
+        {
+            if (!Open() || _view.ReadUInt32(0) != Magic || _view.ReadUInt32(4) < 3) return;
+            _view.Write(1568, held ? 1 : 0);
+        }
+
+        // Version 4 layers save a picture of a camera panel in <data folder>\camera_snapshot.bmp.
+        public bool RequestSnapshot(string section)
+        {
+            if (!Open() || _view.ReadUInt32(0) != Magic || _view.ReadUInt32(4) < 4 || _view.Capacity < 1576 + 64) return false;
+            var chars = new char[32];
+            for (int i = 0; i < 31 && i < section.Length; i++) chars[i] = section[i];
+            _view.WriteArray(1576, chars, 0, 32);
+            Thread.MemoryBarrier();
+            _view.Write(1572, _view.ReadInt32(1572) + 1);
+            return true;
+        }
+
+        // Version 5 layers turn camera crops with the steering wheel. time: Stopwatch timestamp (QPC).
+        public void WriteWheel(float pos, long time)
+        {
+            if (_view == null || _view.Capacity < 1652 || _view.ReadUInt32(0) != Magic || _view.ReadUInt32(4) < 5) return;
+            _view.Write(1648, pos);
+            Thread.MemoryBarrier();
+            _view.Write(1640, time);
+        }
+
         // Version 2 layers report the profile they use. name "" = default profile.
         public bool ActiveProfile(out string name, out bool pinned)
         {
@@ -543,13 +657,45 @@ namespace XRWindowPanels
         public string Monitor;  // set for a whole-monitor entry
         public bool Primary;
         public bool Web;        // the "web page" entry
+        public bool Camera;     // the "camera" entry
         public override string ToString()
         {
             if (Web) return L.T("🌐  Web page (address)…", "🌐  Página web (endereço)…");
+            if (Camera) return L.T("📷  Camera (webcam)…", "📷  Câmera (webcam)…");
             if (Monitor != null)
                 return "🖥  " + Title + "   · " + Width + "x" + Height + (Primary ? L.T("   · primary", "   · principal") : "");
             return Title + "   [" + Process + "]   · " + (Overlay ? "overlay" : L.T("window", "janela")) + " " + Width + "x" + Height;
         }
+    }
+
+    // Cameras connected now (names as Windows shows them, which is what the layer matches).
+    static class Cameras
+    {
+        public static List<string> List()
+        {
+            var list = new List<string>();
+            try
+            {
+                using (var q = new System.Management.ManagementObjectSearcher(
+                    "SELECT Name, Status FROM Win32_PnPEntity WHERE PNPClass = 'Camera' OR PNPClass = 'Image'"))
+                {
+                    foreach (System.Management.ManagementObject o in q.Get())
+                    {
+                        string name = o["Name"] as string, status = o["Status"] as string;
+                        if (!string.IsNullOrEmpty(name) && status == "OK" && !list.Contains(name)) list.Add(name);
+                    }
+                }
+            }
+            catch (Exception) { }
+            list.Sort(StringComparer.CurrentCultureIgnoreCase);
+            return list;
+        }
+    }
+
+    class CamFormat
+    {
+        public int W, H, Fps;
+        public override string ToString() { return W + "×" + H + " · " + Fps + " fps"; }
     }
 
     static class Monitors
@@ -636,6 +782,18 @@ namespace XRWindowPanels
         RoundButton _color;
         RoundField _titleField, _processField, _urlField;
         NumericUpDown _webW, _webH, _webZoom;
+        readonly List<Control> _camMode = new List<Control>();
+        ComboBox _camList, _camFormat, _showWhen;
+        NumericUpDown _lookDeg;
+        RoundButton _cropBtn;
+        Label _cropInfo;
+        CropEditor _cropEditor;
+        PanelData _cropPanel;     // panel being cropped
+        string _cropOldMask; int _cropOldFeather, _cropOldL, _cropOldT, _cropOldR, _cropOldB;
+        bool _cropOldWheel, _cropOldInvert; float _cropOldPivX, _cropOldPivY; int _cropOldRange, _cropOldDelay;
+        static string DetectFailed { get { return L.T("No axis moved: click Detect wheel and turn the wheel a quarter turn", "Nenhum eixo se mexeu: clique em Detectar volante e gire o volante um quarto de volta"); } }
+        int _cropPictureSeq;      // ignores pictures from an earlier request
+        Toggle _mirror, _flip;
         RoundButton _showPage, _rename;
         readonly List<Control> _windowMode = new List<Control>(), _webMode = new List<Control>();
         WebHosts _webHosts;
@@ -699,7 +857,7 @@ namespace XRWindowPanels
             Icon = AppIcon;
             Font = new Font("Segoe UI", 9f);
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(780, 608);
+            ClientSize = new Size(780, 638);
             DoubleBuffered = true;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -727,6 +885,23 @@ namespace XRWindowPanels
             _bindings.Load();
             _poller = new InputPoller(_bindings);
             _poller.Fired += RunAction;
+
+            // Steering wheel for camera crops that turn with it
+            Wheel.Init();
+            Wheel.Moved += delegate
+            {
+                if (_connected) _link.WriteWheel(Wheel.Pos, Wheel.Time);
+                if (_cropEditor != null) _cropEditor.SetWheel(Wheel.Pos, true);
+            };
+            Wheel.Detected += delegate (string name)
+            {
+                if (name != null)
+                {
+                    _cfg.WheelVid = Wheel.Vid; _cfg.WheelPid = Wheel.Pid; _cfg.WheelAxis = Wheel.Usage;
+                    _cfg.Save();
+                }
+                if (_cropEditor != null) _cropEditor.SetWheelDevice(Wheel.DeviceName(), name == null ? DetectFailed : null);
+            };
 
             // Minimize to tray so shortcuts keep working while racing
             _tray = new NotifyIcon { Icon = AppIcon, Text = "XR Window Panels v" + AppVersion.Text, Visible = true };
@@ -788,6 +963,7 @@ namespace XRWindowPanels
         // Runs an action from a button or a keyboard/wheel shortcut.
         void RunAction(string id)
         {
+            if (_cropEditor != null && (id == "nextPanel" || id == "prevPanel" || id == "nextProfile")) return;
             Action<PanelData, float> move;
             if (_moves.TryGetValue(id, out move))
             {
@@ -806,6 +982,8 @@ namespace XRWindowPanels
                     if (Current != null) { _enabled.Checked = !_enabled.Checked; }
                     break;
                 case "nextProfile": CycleProfile(); break;
+                case "holdShow": _link.SetHoldShow(true); break;
+                case "holdShow:up": _link.SetHoldShow(false); break;
                 case "nextPanel":
                 case "prevPanel":
                     int n = _list.Items.Count;
@@ -1109,7 +1287,7 @@ namespace XRWindowPanels
             const int mx = 210, mw = 556;  // main column
 
             // ---- Sidebar: panel list
-            var side = Add(this, new Panel { BackColor = Theme.Side }, 0, 0, 196, 574);
+            var side = Add(this, new Panel { BackColor = Theme.Side }, 0, 0, 196, 604);
             side.Paint += delegate (object s, PaintEventArgs e)
             {
                 using (var p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, side.Width - 1, 0, side.Width - 1, side.Height);
@@ -1127,7 +1305,7 @@ namespace XRWindowPanels
             var cap = AddLabel(side, L.T("PANELS", "PAINÉIS"), 12, 104, 170);
             cap.ForeColor = Theme.Muted;
             cap.Font = new Font(Font.FontFamily, 7.5f, FontStyle.Bold);
-            _list = Add(side, new PanelList { BackColor = Theme.Side, Describe = DescribePanel }, 8, 124, 179, 328);
+            _list = Add(side, new PanelList { BackColor = Theme.Side, Describe = DescribePanel }, 8, 124, 179, 358);
             _list.DoubleClick += delegate { RenamePanel(); };
             _list.SelectedIndexChanged += delegate
             {
@@ -1135,13 +1313,13 @@ namespace XRWindowPanels
                 ShowPanel();
                 HighlightSelected();
             };
-            var addBtn = Add(side, new RoundButton { Text = L.T("+ Add", "+ Adicionar"), Style = ButtonStyle.Accent }, 12, 460, 84, 30);
+            var addBtn = Add(side, new RoundButton { Text = L.T("+ Add", "+ Adicionar"), Style = ButtonStyle.Accent }, 12, 490, 84, 30);
             addBtn.Click += delegate { AddPanel(); };
-            var delBtn = Add(side, new RoundButton { Text = L.T("Remove", "Remover") }, 100, 460, 84, 30);
+            var delBtn = Add(side, new RoundButton { Text = L.T("Remove", "Remover") }, 100, 490, 84, 30);
             delBtn.Click += delegate { RemovePanel(); };
-            var keysBtn = Add(side, new RoundButton { Text = L.T("⌨  Shortcuts...", "⌨  Atalhos...") }, 12, 496, 172, 30);
+            var keysBtn = Add(side, new RoundButton { Text = L.T("⌨  Shortcuts...", "⌨  Atalhos...") }, 12, 526, 172, 30);
             keysBtn.Click += delegate { OpenBindings(); };
-            var coffee = Add(side, new RoundButton { Text = "☕  Buy me a coffee", Style = ButtonStyle.Coffee }, 12, 532, 172, 30);
+            var coffee = Add(side, new RoundButton { Text = "☕  Buy me a coffee", Style = ButtonStyle.Coffee }, 12, 562, 172, 30);
             tips.SetToolTip(coffee, L.T("Support the project (opens buymeacoffee.com)", "Apoie o projeto (abre buymeacoffee.com)"));
             coffee.Click += delegate
             {
@@ -1188,8 +1366,8 @@ namespace XRWindowPanels
             _cursor = Add(gWin, new Toggle { Text = L.T("Show mouse cursor", "Mostrar o cursor") }, 364, 110, 180, 24);
             _cursor.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.ShowCursor = _cursor.Checked; }); };
             _panelControls.AddRange(new Control[] { _windows, _titleField, _processField, _enabled, _cursor, _kind });
-            tips.SetToolTip(_windows, L.T("Pick a window, a whole monitor (🖥) or a web page (🌐)",
-                                          "Escolha uma janela, um monitor inteiro (🖥) ou uma página web (🌐)"));
+            tips.SetToolTip(_windows, L.T("Pick a window, a whole monitor (🖥), a web page (🌐) or a camera (📷)",
+                                          "Escolha uma janela, um monitor inteiro (🖥), uma página web (🌐) ou uma câmera (📷)"));
             foreach (Control c in gWin.Controls)
                 if (c != _windows && c != refresh) _windowMode.Add(c);
 
@@ -1227,6 +1405,45 @@ namespace XRWindowPanels
             _webMode.Add(_showPage);
             foreach (var c in _webMode) c.Visible = false;
             _panelControls.AddRange(new Control[] { _urlField, _webW, _webH, _webZoom, reload, _showPage });
+
+            // Camera mode: same rows, other fields
+            _camMode.Add(Muted(gWin, L.T("Camera", "Câmera"), 12, 75, 92));
+            _camList = Add(gWin, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 104, 71, 250, 24);
+            _camList.DropDown += delegate { FillCameras(); };
+            _camList.SelectionChangeCommitted += delegate
+            {
+                string name = _camList.SelectedItem as string;
+                if (name != null) Edit(delegate (PanelData p) { p.Camera = name; });
+            };
+            _camMode.Add(_camList);
+            _camFormat = Add(gWin, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 364, 71, 180, 24);
+            _camFormat.SelectionChangeCommitted += delegate
+            {
+                var f = _camFormat.SelectedItem as CamFormat;
+                if (f != null) Edit(delegate (PanelData p) { p.CameraWidth = f.W; p.CameraHeight = f.H; p.CameraFps = f.Fps; });
+            };
+            tips.SetToolTip(_camFormat, L.T("Wanted image size and rate; the closest the camera offers is used. 1280×720 · 60 fps is light and quick; for a small crop, 3840×2160 gives more detail.",
+                                            "Tamanho e ritmo desejados; a camada usa o mais próximo que a câmera oferece. 1280×720 · 60 fps é leve e rápido; para um recorte pequeno, 3840×2160 dá mais nitidez."));
+            _camMode.Add(_camFormat);
+            _camMode.Add(Muted(gWin, L.T("Crop", "Recorte"), 12, 113, 92));
+            _cropBtn = Add(gWin, new RoundButton { Text = L.T("✂  Draw crop…", "✂  Desenhar recorte…") }, 104, 107, 148, 30);
+            tips.SetToolTip(_cropBtn, L.T("Draw the part of the camera picture to show, as a polygon",
+                                          "Desenhe, como um polígono, a parte da imagem da câmera que aparece"));
+            _cropBtn.Click += delegate { OpenCropEditor(); };
+            _camMode.Add(_cropBtn);
+            _cropInfo = Muted(gWin, "", 258, 113, 66);
+            _camMode.Add(_cropInfo);
+            _mirror = Add(gWin, new Toggle { Text = L.T("Mirror", "Espelhar") }, 328, 110, 116, 24);
+            _mirror.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.Mirror = _mirror.Checked; }); };
+            tips.SetToolTip(_mirror, L.T("Flip left/right", "Inverte esquerda e direita"));
+            _camMode.Add(_mirror);
+            _flip = Add(gWin, new Toggle { Text = L.T("Flip", "Virar") }, 448, 110, 96, 24);
+            _flip.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.Flip = _flip.Checked; }); };
+            tips.SetToolTip(_flip, L.T("Flip up/down. Mirror + Flip = camera mounted upside down.",
+                                       "Inverte em cima e embaixo. Espelhar + Virar = câmera montada de cabeça para baixo."));
+            _camMode.Add(_flip);
+            foreach (var c in _camMode) c.Visible = false;
+            _panelControls.AddRange(new Control[] { _camList, _camFormat, _cropBtn, _mirror, _flip });
 
             // ---- Position
             var gPos = Add(this, new Card { Caption = L.T("Position", "Posição") }, mx, 204, mw, 220);
@@ -1299,7 +1516,7 @@ namespace XRWindowPanels
             }
 
             // ---- Appearance
-            var gLook = Add(this, new Card { Caption = L.T("Appearance", "Aparência") }, mx, 432, mw, 128);
+            var gLook = Add(this, new Card { Caption = L.T("Appearance", "Aparência") }, mx, 432, mw, 158);
             Muted(gLook, L.T("Opacity", "Opacidade"), 12, 39, 72);
             _opacity = Add(gLook, new FlatSlider { Minimum = 10, Maximum = 100 }, 86, 35, 250, 24);
             _opacityLabel = Add(gLook, new Label { TextAlign = ContentAlignment.MiddleRight }, 338, 37, 44, 20);
@@ -1326,8 +1543,30 @@ namespace XRWindowPanels
             _alpha.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.UseWindowAlpha = _alpha.Checked; }); };
             _panelControls.AddRange(new Control[] { _opacity, _fps, _chroma, _color, _tolerance, _alpha });
 
+            Muted(gLook, L.T("Show", "Mostrar"), 12, 129, 72);
+            _showWhen = Add(gLook, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 86, 125, 230, 24);
+            _showWhen.Items.AddRange(new object[] {
+                L.T("Always", "Sempre"),
+                L.T("When looking down", "Ao olhar para baixo"),
+                L.T("While holding the shortcut", "Enquanto segura o atalho"),
+                L.T("Looking down or shortcut", "Olhar para baixo ou atalho") });
+            _showWhen.SelectedIndexChanged += delegate
+            {
+                _lookDeg.Enabled = (_showWhen.SelectedIndex & 1) != 0;
+                Edit(delegate (PanelData p) { p.ShowWhen = Math.Max(0, _showWhen.SelectedIndex); });
+            };
+            tips.SetToolTip(_showWhen, L.T("The panel fades in when you tilt your head down, and/or while you hold the \"Show while held\" shortcut (⌨ Shortcuts).",
+                                           "O painel aparece suavemente quando você inclina a cabeça para baixo e/ou enquanto segura o atalho \"Mostrar enquanto segura\" (⌨ Atalhos)."));
+            var degLabel = Muted(gLook, L.T("below", "abaixo de"), 324, 129, 64);
+            degLabel.TextAlign = ContentAlignment.MiddleRight;
+            _lookDeg = Add(gLook, new NumericUpDown { Minimum = 5, Maximum = 80, BorderStyle = BorderStyle.FixedSingle }, 392, 126, 48, 24);
+            _lookDeg.ValueChanged += delegate { Edit(delegate (PanelData p) { p.LookDownDeg = (int)_lookDeg.Value; }); };
+            tips.SetToolTip(_lookDeg, L.T("How far below the horizon you look before the panel shows", "Quanto abaixo do horizonte você olha para o painel aparecer"));
+            Muted(gLook, L.T("° of the horizon", "° do horizonte"), 442, 129, 104);
+            _panelControls.AddRange(new Control[] { _showWhen, _lookDeg });
+
             // ---- Footer
-            var foot = Add(this, new Panel { BackColor = Theme.Side }, 0, 574, 780, 34);
+            var foot = Add(this, new Panel { BackColor = Theme.Side }, 0, 604, 780, 34);
             foot.Paint += delegate (object s, PaintEventArgs e)
             {
                 using (var p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, 0, 0, foot.Width, 0);
@@ -1355,8 +1594,10 @@ namespace XRWindowPanels
             {
                 switch (state)
                 {
-                    case 3: row.Dot = DotKind.Ok; row.Detail = (p.WindowKind == "overlay" ? "overlay · " : "") + w + "×" + h; break;
-                    case 1: row.Dot = DotKind.Wait; row.Detail = L.T("looking for the window…", "procurando a janela…"); break;
+                    case 3: row.Dot = DotKind.Ok; row.Detail = (p.IsCamera ? L.T("camera · ", "câmera · ") : p.WindowKind == "overlay" ? "overlay · " : "") + w + "×" + h; break;
+                    case 1: row.Dot = DotKind.Wait; row.Detail = p.IsCamera ? L.T("camera not found…", "câmera não encontrada…") : L.T("looking for the window…", "procurando a janela…"); break;
+                    case 5: row.Dot = DotKind.Wait; row.Detail = L.T("camera in use by another program", "câmera em uso por outro programa"); break;
+                    case 6: row.Dot = DotKind.Ok; row.Detail = ShowWhenText(p); break;
                     case 2: row.Dot = DotKind.Wait; row.Detail = L.T("starting capture…", "iniciando captura…"); break;
                     case 4: row.Detail = L.T("hidden (Ctrl+F12)", "escondido (Ctrl+F12)"); break;
                     default: row.Detail = ""; break;
@@ -1364,9 +1605,17 @@ namespace XRWindowPanels
                 return row;
             }
             row.Detail = p.IsWeb ? L.T("web page", "página web")
+                       : p.IsCamera ? L.T("camera", "câmera")
                        : p.Monitor.Length > 0 ? L.T("whole monitor", "monitor inteiro")
                        : (p.Process.Length > 0 ? p.Process : L.T("any process", "qualquer processo"));
             return row;
+        }
+
+        static string ShowWhenText(PanelData p)
+        {
+            return p.ShowWhen == 1 ? L.T("shows when you look down", "aparece ao olhar para baixo")
+                 : p.ShowWhen == 2 ? L.T("shows while the shortcut is held", "aparece enquanto segura o atalho")
+                 : L.T("shows when looking down or holding the shortcut", "aparece ao olhar para baixo ou segurar o atalho");
         }
 
         // Header: panel name + status chip.
@@ -1390,6 +1639,9 @@ namespace XRWindowPanels
             else if (!_link.PanelStatus(p.Section, out state, out w, out h, out fps)) { _chip.Kind = ChipKind.Wait; _chip.Text = L.T("Starting…", "Iniciando…"); }
             else if (state == 3) { _chip.Kind = ChipKind.Ok; _chip.Text = string.Format(L.T("● In VR · {0}×{1} · {2}/s", "● No VR · {0}×{1} · {2}/s"), w, h, fps); }
             else if (state == 4) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Hidden (Ctrl+F12)", "Escondido (Ctrl+F12)"); }
+            else if (state == 5) { _chip.Kind = ChipKind.Wait; _chip.Text = L.T("Camera in use by another program", "Câmera em uso por outro programa"); }
+            else if (state == 6) { _chip.Kind = ChipKind.Ok; _chip.Text = "● " + char.ToUpper(ShowWhenText(p)[0]) + ShowWhenText(p).Substring(1); }
+            else if (state == 1 && p.IsCamera) { _chip.Kind = ChipKind.Wait; _chip.Text = L.T("Camera not found", "Câmera não encontrada"); }
             else { _chip.Kind = ChipKind.Wait; _chip.Text = state == 2 ? L.T("Starting capture…", "Iniciando captura…") : L.T("Looking for the window…", "Procurando a janela…"); }
         }
 
@@ -1405,15 +1657,258 @@ namespace XRWindowPanels
             ShowPanel();
         }
 
+        // ------------------------------------------------------------ Polygon crop (cameras)
+        static List<PointF> ParseMask(string mask)
+        {
+            var pts = new List<PointF>();
+            foreach (var part in (mask ?? "").Split(';'))
+            {
+                var xy = part.Split(',');
+                float x, y;
+                if (xy.Length == 2 && float.TryParse(xy[0], NumberStyles.Float, CultureInfo.InvariantCulture, out x) &&
+                    float.TryParse(xy[1], NumberStyles.Float, CultureInfo.InvariantCulture, out y))
+                    pts.Add(new PointF(Math.Max(0, Math.Min(1, x)), Math.Max(0, Math.Min(1, y))));
+            }
+            return pts.Count >= 3 ? pts : new List<PointF>();
+        }
+
+        static string FormatMask(IEnumerable<PointF> pts)
+        {
+            var sb = new StringBuilder();
+            foreach (var q in pts)
+            {
+                if (sb.Length > 0) sb.Append(';');
+                sb.Append(q.X.ToString("0.####", CultureInfo.InvariantCulture)).Append(',').Append(q.Y.ToString("0.####", CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
+
+        // The mask is stored in camera coordinates; the editor shows the picture as seen in VR.
+        static PointF CamToView(PanelData p, PointF q) { return new PointF(p.Mirror ? 1 - q.X : q.X, p.Flip ? 1 - q.Y : q.Y); }
+
+        static string CropSummary(PanelData p)
+        {
+            int n = ParseMask(p.Mask).Count;
+            if (n >= 3) return string.Format(L.T("{0} points", "{0} pontos"), n) + (p.WheelFollow ? " ↻" : "");
+            if (p.CropLeft != 0 || p.CropTop != 0 || p.CropRight != 0 || p.CropBottom != 0) return L.T("edges", "bordas");
+            return L.T("none", "nenhum");
+        }
+
+        void OpenCropEditor()
+        {
+            var p = Current;
+            if (p == null || !p.IsCamera || _cropEditor != null) return;
+            _cropPanel = p;
+            _cropOldMask = p.Mask; _cropOldFeather = p.MaskFeather;
+            _cropOldWheel = p.WheelFollow; _cropOldInvert = p.WheelInvert; _cropOldPivX = p.WheelPivotX; _cropOldPivY = p.WheelPivotY;
+            _cropOldRange = p.WheelRange; _cropOldDelay = p.WheelDelay;
+            _cropOldL = p.CropLeft; _cropOldT = p.CropTop; _cropOldR = p.CropRight; _cropOldB = p.CropBottom;
+            var pts = ParseMask(p.Mask);
+            if (pts.Count == 0 && (p.CropLeft != 0 || p.CropTop != 0 || p.CropRight != 0 || p.CropBottom != 0))
+            {
+                // Start from the old crop edges.
+                float l = p.CropLeft / 100f, t = p.CropTop / 100f, r = 1 - p.CropRight / 100f, b = 1 - p.CropBottom / 100f;
+                pts = new List<PointF> { new PointF(l, t), new PointF(r, t), new PointF(r, b), new PointF(l, b) };
+            }
+            var ed = new CropEditor(string.Format(L.T("Camera crop · {0}", "Recorte da câmera · {0}"), p.DisplayName));
+            ed.SetPoints(pts.Select(q => CamToView(p, q)));
+            ed.Feather = p.MaskFeather;
+            ed.CameraSize = new Size(p.CameraWidth, p.CameraHeight);
+            ed.ViewMirrored = p.Mirror != p.Flip;
+            if (p.WheelPivotX >= 0 && p.WheelPivotY >= 0) ed.Pivot = CamToView(p, new PointF(p.WheelPivotX, p.WheelPivotY));
+            ed.WheelRange = p.WheelRange;
+            ed.WheelInvert = p.WheelInvert;
+            ed.WheelDelay = p.WheelDelay;
+            ed.WheelFollow = p.WheelFollow;
+            ed.SetWheelDevice(Wheel.DeviceName(), null);
+            ed.SetWheel(Wheel.Pos, Wheel.Valid);
+            ed.WantDetect += delegate
+            {
+                if (_cropEditor == null) return;
+                _cropEditor.SetWheelDevice(Wheel.DeviceName(), L.T("Turn the wheel to one side and back…", "Gire o volante para um lado e volte…"));
+                Wheel.StartDetect();
+            };
+            ed.WantBigger += delegate
+            {
+                var cp = _cropPanel;
+                if (cp == null) return;
+                cp.CameraWidth = 3840; cp.CameraHeight = 2160; cp.CameraFps = 30;
+                Commit(cp);
+                FillFormats(cp);
+                _cropEditor.CameraSize = new Size(3840, 2160);
+                // The layer reopens the camera in the new format (about 1.5 s) before a new picture.
+                var t = new System.Windows.Forms.Timer { Interval = 2500 };
+                t.Tick += delegate { t.Stop(); t.Dispose(); if (_cropEditor != null && _cropPanel == cp) LoadCropPicture(); };
+                t.Start();
+            };
+            ed.Changed += delegate { ApplyCrop(false); };
+            ed.WantPicture += delegate { LoadCropPicture(); };
+            ed.Done += delegate (bool save) { CloseCropEditor(save); };
+            ed.SetBounds(0, 0, ClientSize.Width, ClientSize.Height);
+            ed.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right | AnchorStyles.Bottom;
+            _cropEditor = ed;
+            Controls.Add(ed);
+            ed.BringToFront();
+            ed.Focus();
+            LoadCropPicture();
+        }
+
+        // Writes the editor's polygon to the panel; the layer shows it in VR right away.
+        void ApplyCrop(bool final)
+        {
+            var p = _cropPanel;
+            if (p == null || _cropEditor == null) return;
+            var pts = _cropEditor.Points;
+            if (pts.Count >= 3)
+            {
+                p.Mask = FormatMask(pts.Select(q => CamToView(p, q)));  // CamToView is its own inverse
+                p.MaskFeather = _cropEditor.Feather;
+                p.CropLeft = p.CropTop = p.CropRight = p.CropBottom = 0;
+                p.WheelFollow = _cropEditor.WheelFollow;
+                var piv = _cropEditor.Pivot;
+                if (piv.X >= 0) { var cam = CamToView(p, piv); p.WheelPivotX = cam.X; p.WheelPivotY = cam.Y; }
+                else p.WheelPivotX = p.WheelPivotY = -1;
+                p.WheelRange = _cropEditor.WheelRange;
+                p.WheelInvert = _cropEditor.WheelInvert;
+                p.WheelDelay = _cropEditor.WheelDelay;
+            }
+            else if (final || pts.Count == 0)
+            {
+                p.Mask = ""; p.MaskFeather = 0;
+                p.CropLeft = p.CropTop = p.CropRight = p.CropBottom = 0;
+            }
+            Commit(p);
+        }
+
+        void CloseCropEditor(bool save)
+        {
+            var p = _cropPanel;
+            if (_cropEditor == null) return;
+            if (save) ApplyCrop(true);
+            else if (p != null)
+            {
+                p.Mask = _cropOldMask; p.MaskFeather = _cropOldFeather;
+                p.WheelFollow = _cropOldWheel; p.WheelInvert = _cropOldInvert; p.WheelPivotX = _cropOldPivX; p.WheelPivotY = _cropOldPivY;
+                p.WheelRange = _cropOldRange; p.WheelDelay = _cropOldDelay;
+                p.CropLeft = _cropOldL; p.CropTop = _cropOldT; p.CropRight = _cropOldR; p.CropBottom = _cropOldB;
+                Commit(p);
+            }
+            var ed = _cropEditor;
+            _cropEditor = null;
+            _cropPanel = null;
+            if (Wheel.Detecting) Wheel.StopDetect(null);
+            _cropPictureSeq++;
+            Controls.Remove(ed);
+            ed.Dispose();
+            if (p == Current && p != null) _cropInfo.Text = CropSummary(p);
+        }
+
+        // A picture of the camera for the editor: from the layer when the game is using the camera,
+        // else from capture_test.exe (the camera can only be open in one program at a time).
+        void LoadCropPicture()
+        {
+            var p = _cropPanel;
+            var ed = _cropEditor;
+            if (p == null || ed == null) return;
+            int seq = ++_cropPictureSeq;
+            ed.SetPicture(null, L.T("Taking a picture with the camera…", "Tirando uma foto com a câmera…"));
+            ed.SetPhotoWheel(Wheel.Pos, Wheel.Valid);  // the polygon is drawn for the wheel as it is in the picture
+            string file = Path.Combine(_cfg.Dir, "camera_snapshot.bmp");
+            string app;
+            int state = 0, w, h, fps;
+            bool viaLayer = false;
+            if (_link.Connected(out app) && _link.PanelStatus(p.Section, out state, out w, out h, out fps))
+            {
+                if (state == 5) { ed.SetPicture(null, L.T("The camera is in use by another program.", "A câmera está em uso por outro programa.")); return; }
+                if (state == 1) { ed.SetPicture(null, L.T("Camera not found.", "Câmera não encontrada.")); return; }
+                if (state >= 2)
+                {
+                    try { File.Delete(file); } catch (Exception) { }
+                    viaLayer = _link.RequestSnapshot(p.Section);
+                    if (!viaLayer) { ed.SetPicture(null, L.T("Update the layer (run Install.cmd) to take a picture while the game is running.", "Atualize a camada (rode o Install.cmd) para tirar a foto com o jogo aberto.")); return; }
+                }
+            }
+            string camera = p.Camera;
+            int cw = p.CameraWidth, ch = p.CameraHeight, cfps = p.CameraFps;
+            bool mirror = p.Mirror, flip = p.Flip;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string error = null;
+                Bitmap bmp = null;
+                try
+                {
+                    if (viaLayer)
+                    {
+                        var until = DateTime.UtcNow.AddSeconds(4);
+                        while (!File.Exists(file) && DateTime.UtcNow < until) Thread.Sleep(100);
+                        if (!File.Exists(file)) error = L.T("The game did not send a picture of the camera.", "O jogo não mandou a foto da câmera.");
+                    }
+                    else
+                    {
+                        string exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "capture_test.exe");
+                        if (!File.Exists(exe)) error = L.T("capture_test.exe was not found next to the app.", "O capture_test.exe não foi encontrado junto do app.");
+                        else
+                        {
+                            try { File.Delete(file); } catch (Exception) { }
+                            var psi = new ProcessStartInfo(exe, "--camera \"" + camera + "\" \"" + file + "\" --size " + cw + "x" + ch + " --fps " + cfps + " --quick")
+                            {
+                                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+                            };
+                            using (var proc = Process.Start(psi))
+                            {
+                                string output = proc.StandardOutput.ReadToEnd();
+                                if (!proc.WaitForExit(15000)) { try { proc.Kill(); } catch (Exception) { } }
+                                if (!File.Exists(file))
+                                    error = output.Contains("in use by another program")
+                                        ? L.T("The camera is in use by another program.", "A câmera está em uso por outro programa.")
+                                        : L.T("Could not get a picture from the camera.", "Não foi possível tirar uma foto da câmera.");
+                            }
+                        }
+                    }
+                    if (error == null)
+                    {
+                        using (var ms = new MemoryStream(File.ReadAllBytes(file)))
+                        using (var raw = new Bitmap(ms))
+                            bmp = new Bitmap(raw);
+                        if (mirror && flip) bmp.RotateFlip(RotateFlipType.Rotate180FlipNone);
+                        else if (mirror) bmp.RotateFlip(RotateFlipType.RotateNoneFlipX);
+                        else if (flip) bmp.RotateFlip(RotateFlipType.RotateNoneFlipY);
+                    }
+                }
+                catch (Exception ex) { error = ex.Message; if (bmp != null) { bmp.Dispose(); bmp = null; } }
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (seq != _cropPictureSeq || _cropEditor == null) { if (bmp != null) bmp.Dispose(); return; }
+                        _cropEditor.SetPicture(bmp, error);
+                    });
+                }
+                catch (Exception) { if (bmp != null) bmp.Dispose(); }
+            });
+        }
+
         void ShowPanel()
         {
             var p = Current;
             foreach (var c in _panelControls) c.Enabled = p != null;
             if (p == null) { _pose.Text = L.T("Add a panel to get started.", "Adicione um painel para começar."); UpdateHeader(null); return; }
             _loading = true;
-            bool web = p.IsWeb;
-            foreach (var c in _windowMode) c.Visible = !web;
+            bool web = p.IsWeb, cam = p.IsCamera;
+            foreach (var c in _windowMode) c.Visible = !web && !cam;
             foreach (var c in _webMode) c.Visible = web;
+            foreach (var c in _camMode) c.Visible = cam;
+            if (cam)
+            {
+                FillCameras();
+                FillFormats(p);
+                _cropInfo.Text = CropSummary(p);
+                _mirror.Checked = p.Mirror;
+                _flip.Checked = p.Flip;
+            }
+            _showWhen.SelectedIndex = Clamp(p.ShowWhen, 0, 3);
+            _lookDeg.Value = Clamp(p.LookDownDeg, 5, 80);
+            _lookDeg.Enabled = (p.ShowWhen & 1) != 0;
             _urlField.Box.Text = p.Url;
             _webW.Value = Clamp(p.WebWidth, (int)_webW.Minimum, (int)_webW.Maximum);
             _webH.Value = Clamp(p.WebHeight, (int)_webH.Minimum, (int)_webH.Maximum);
@@ -1506,7 +2001,7 @@ namespace XRWindowPanels
 
         void TargetEdited()
         {
-            if (Current != null && (Current.Monitor.Length > 0 || Current.IsWeb)) return;
+            if (Current != null && (Current.Monitor.Length > 0 || Current.IsWeb || Current.IsCamera)) return;
             Edit(delegate (PanelData p) { p.Window = _title.Text.Trim(); p.Process = _process.Text.Trim(); });
         }
 
@@ -1569,10 +2064,24 @@ namespace XRWindowPanels
         {
             var w = _windows.SelectedItem as WinItem;
             if (w == null) return;
+            if (w.Camera)
+            {
+                var cams = Cameras.List();
+                Edit(delegate (PanelData p)
+                {
+                    p.Monitor = ""; p.Window = ""; p.Process = ""; p.WindowKind = ""; p.Url = ""; p.ShowCursor = false;
+                    p.UseWindowAlpha = false; p.ChromaKey = false;
+                    if (p.Camera.Length == 0) p.Camera = cams.Count > 0 ? cams[0] : L.T("(no camera found)", "(nenhuma câmera encontrada)");
+                    if (p.MaxFps < 60) p.MaxFps = 60;  // a camera moves: show every frame
+                });
+                ShowPanel();
+                return;
+            }
             if (w.Web)
             {
                 Edit(delegate (PanelData p)
                 {
+                    p.Camera = "";
                     p.Monitor = ""; p.WindowKind = ""; p.ShowCursor = false;
                     p.UseWindowAlpha = true; p.ChromaKey = false;  // the page's own transparency, kept as alpha
                     p.Window = WebPage.TitleFor(p.Section);
@@ -1586,7 +2095,7 @@ namespace XRWindowPanels
             {
                 Edit(delegate (PanelData p)
                 {
-                    p.Monitor = w.Monitor; p.Window = ""; p.Process = ""; p.WindowKind = ""; p.Url = "";
+                    p.Monitor = w.Monitor; p.Window = ""; p.Process = ""; p.WindowKind = ""; p.Url = ""; p.Camera = "";
                     if (p.MaxFps == 30) p.MaxFps = 15;  // a whole monitor is a big copy: start lighter
                 });
                 ShowPanel();
@@ -1605,8 +2114,40 @@ namespace XRWindowPanels
             _loading = true;
             _kind.SelectedIndex = KindIndex(kind);
             _loading = false;
-            Edit(delegate (PanelData p) { p.Monitor = ""; p.Url = ""; p.Window = _title.Text.Trim(); p.Process = _process.Text.Trim(); p.WindowKind = kind; });
+            Edit(delegate (PanelData p) { if (p.IsCamera && p.MaxFps == 60) p.MaxFps = 30; p.Monitor = ""; p.Url = ""; p.Camera = ""; p.Window = _title.Text.Trim(); p.Process = _process.Text.Trim(); p.WindowKind = kind; });
             ShowPanel();
+        }
+
+        void FillCameras()
+        {
+            var p = Current;
+            bool was = _loading;
+            _loading = true;
+            _camList.Items.Clear();
+            foreach (var c in Cameras.List()) _camList.Items.Add(c);
+            if (p != null && p.Camera.Length > 0)
+            {
+                int i = _camList.Items.IndexOf(p.Camera);
+                if (i < 0) i = _camList.Items.Add(p.Camera);  // not connected now: keep showing it
+                _camList.SelectedIndex = i;
+            }
+            _loading = was;
+        }
+
+        static readonly int[][] CamFormats = { new[] { 640, 360, 30 }, new[] { 640, 360, 60 }, new[] { 1280, 720, 30 },
+            new[] { 1280, 720, 60 }, new[] { 1920, 1080, 30 }, new[] { 1920, 1080, 60 }, new[] { 2560, 1440, 30 }, new[] { 3840, 2160, 30 } };
+
+        void FillFormats(PanelData p)
+        {
+            _camFormat.Items.Clear();
+            int sel = -1;
+            foreach (var f in CamFormats)
+            {
+                int i = _camFormat.Items.Add(new CamFormat { W = f[0], H = f[1], Fps = f[2] });
+                if (f[0] == p.CameraWidth && f[1] == p.CameraHeight && f[2] == p.CameraFps) sel = i;
+            }
+            if (sel < 0) sel = _camFormat.Items.Add(new CamFormat { W = p.CameraWidth, H = p.CameraHeight, Fps = p.CameraFps });
+            _camFormat.SelectedIndex = sel;
         }
 
         static int KindIndex(string kind) { return kind == "overlay" ? 1 : (kind == "window" ? 2 : 0); }
@@ -1672,6 +2213,7 @@ namespace XRWindowPanels
         {
             _windows.Items.Clear();
             _windows.Items.Add(new WinItem { Web = true });
+            _windows.Items.Add(new WinItem { Camera = true });
             foreach (var m in Monitors.List()) _windows.Items.Add(m);
             foreach (var w in Windows.List()) _windows.Items.Add(w);
         }
@@ -1681,6 +2223,7 @@ namespace XRWindowPanels
         {
             string app;
             _connected = _link.Connected(out app);
+            if (_connected && Wheel.Valid) _link.WriteWheel(Wheel.Pos, Stopwatch.GetTimestamp());  // also while the wheel is still
             _game.Text = _connected
                 ? L.T("● Connected · ", "● Conectado · ") + app
                 : L.T("○ No VR game running the layer - changes are saved", "○ Nenhum jogo VR com a camada ativa - as alterações ficam salvas");
@@ -1704,7 +2247,12 @@ namespace XRWindowPanels
                 {
                     var p = _cfg.Find(gp);
                     if (p == null) { ReloadFromDisk(); p = _cfg.Find(gp) ?? _cfg.Default; }  // made outside the app
-                    if (p != _cfg.Current) EditProfile(p);  // edit what is on screen in VR
+                    if (p != _cfg.Current)
+                    {
+                        if (_cropEditor != null && p.Panels.Find(delegate (PanelData x) { return x == _cropPanel; }) == null)
+                            CloseCropEditor(true);  // the game switched profile: keep the crop drawn so far
+                        EditProfile(p);  // edit what is on screen in VR
+                    }
                 }
             }
             UpdateProfileInfo();

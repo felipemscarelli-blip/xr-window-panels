@@ -39,6 +39,20 @@ To remove it, use **`Uninstall.cmd`**. Your `config.ini` is kept.
   - The page animates at most at the panel's **Updates/s**, so an animated dashboard does not run at your monitor's refresh rate.
   - The pages only open while a VR game is connected, for the enabled web panels of the profile in use, and are paused while the panels are hidden with `Ctrl+F12`. Each page costs about 75 MB of memory (the first about 180 MB).
   - **Show on monitor** brings the page onto your monitor, so you can log in or click it. Logins and cookies are kept in `%LOCALAPPDATA%\XRWindowPanels\WebView2`.
+- **Camera (webcam)**: the second entry of the window list (`📷 Camera (webcam)…`) turns the panel into a camera, for example one pointed at your desk to see the keyboard, button box and your hands without taking the headset off.
+  - Pick the **Camera** and the **format** (1280×720 · 60 fps by default, light and quick). The layer uses the closest format the camera offers, decoded on the GPU.
+    - Cropping doesn't add pixels: a small crop of a 1280×720 image has few of them and looks soft in VR. For a small crop pick a bigger format, such as 3840×2160 · 30 fps (it's decoded on the GPU, so it costs about the same CPU). The crop editor shows how many camera pixels the crop uses and offers the switch.
+  - **✂ Draw crop…** opens a picture of the camera where you draw the part to show as a polygon: click to add points, drag a point to move it, click a line to insert a point, right-click a point to delete it, drag inside to move it all. Everything outside becomes transparent in VR, and the panel shrinks to the polygon. **Soft edge** fades the border. The panel in VR follows each change; **Cancel** puts back the previous crop.
+    - The picture comes from the game while it is using the camera, otherwise from a quick capture (`capture_test.exe`, installed with the app). It is saved in `%LOCALAPPDATA%\XRWindowPanels\camera_snapshot.bmp`.
+    - **Turn the crop with the wheel:** for a camera looking at a wheel that is not round (GT, formula). The crop turns with the wheel's angle around the ⊕ center, and the panel keeps a fixed size (the square that covers the turn). The panel's width still means the polygon's width, so switching it on doesn't change the wheel's size in VR.
+      - Take the picture with the wheel straight and drag the ⊕ to the center of the wheel. While the editor is open, the dashed outline shows the crop turned by the wheel's current angle: turn the real wheel to check the center and the direction.
+      - **Rotation:** the same as in the wheel base's software (e.g. 900°). **Invert:** if the crop turns the wrong way. **Camera delay:** how far the camera image lags behind (start with 80 ms; if the crop turns before the image on a quick turn, raise it; if after, lower it).
+      - The wheel is read in the background through Raw Input, also while the game has focus. The app picks the base of a known maker by itself (Simagic, Fanatec, Moza, Logitech, Thrustmaster, Simucube, Asetek, Cammus); **Detect wheel** picks the axis that moves when you turn the wheel. The control app has to be running (it can sit in the tray).
+      - If the game changes the base's rotation per car (e.g. iRacing setting it automatically), set Rotation to the car's. With the camera seeing the wheel from a steep angle, perspective flattens the turn and the fit gets less exact at large angles.
+  - **Mirror** flips left/right, **Flip** flips up/down; both together = a camera mounted upside down.
+  - The camera is only opened while a VR game is connected and the panel is enabled; disabling the panel releases it.
+  - A camera can only be used by one program at a time. While another program (Discord, OBS, Camo...) has it, the panel shows **Camera in use by another program** and tries again every few seconds. While the panel has it, those programs can't use it.
+  - The headset's own camera is usually taken by the headset software and can't be used here.
 - **The control app inside VR**: the first panel is the control app itself, already enabled with the cursor on, to your right. Use it to adjust everything without taking the headset off. Keep the app open behind the game (minimized, it goes to the tray and the window disappears).
 - **Position**: these buttons can be held down to repeat.
   - Recenter (this panel) and Recenter all
@@ -48,6 +62,7 @@ To remove it, use **`Uninstall.cmd`**. Your `config.ini` is kept.
   - Tilt/turn
   - "Step" switches between fine, normal and coarse adjustment.
 - **Appearance**: opacity, chroma key (remove a background color), the window's own transparency.
+- **Show** (any panel): **Always**, **When looking down** (fades in when you tilt your head more than the set angle below the horizon, and fades out when you look back up), **While holding the shortcut** (the **Show while held** shortcut, for example a wheel button), or both. Handy for the desk camera.
 - **Updates/s**: how many times per second the panel image is refreshed. Lower is lighter.
 - The footer shows whether a VR game is connected, and each panel's status in VR.
 
@@ -91,6 +106,7 @@ In the control app, click **⌨ Shortcuts...** and double-click an action. Then 
   - Show/hide all
   - Next/previous panel
   - Next profile (pins it)
+  - Show while held (panels set to show while the shortcut is held)
   - Enable/disable panel
   - Move ▲◀▶▼, Bigger/Smaller, Nearer/Further, Tilt/turn. These moves repeat while the button is held.
 - **Which panel moves**: move actions apply to the selected panel. When you switch panels, it gets a **yellow border for 1.5 s in VR**, so you know which one is selected.
@@ -129,6 +145,10 @@ Test tool that works without VR:
 capture_test --list
 capture_test --config
 capture_test "Google Chrome" output.bmp
+capture_test --cameras
+capture_test --camera "EMEET" output.bmp --size 1280x720 --fps 60 --crop 10,0,10,20 --mirror
+capture_test --camera "EMEET" output.bmp --mask "0.1,0.1;0.9,0.1;0.5,0.9" --feather 4
+capture_test --camera "EMEET" output.bmp --mask "0.4,0.45;0.6,0.45;0.6,0.55;0.4,0.55" --wheel 30 --pivot 0.5,0.5
 ```
 
 ## Limitations

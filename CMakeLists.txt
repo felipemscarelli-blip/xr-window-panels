@@ -22,6 +22,7 @@ FetchContent_MakeAvailable(openxr)
 # Shared code: window capture, blitter, config, logging
 add_library(wp_core STATIC
   src/capture.cpp
+  src/camera.cpp
   src/blitter.cpp
   src/d3d12bridge.cpp
   src/config.cpp
@@ -30,7 +31,7 @@ target_include_directories(wp_core PUBLIC src)
 target_compile_definitions(wp_core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
                                   XRWP_VERSION="${PROJECT_VERSION}")
 target_compile_options(wp_core PUBLIC /EHsc /bigobj /permissive- /utf-8 /W3)
-target_link_libraries(wp_core PUBLIC d3d11 d3d12 dxgi d3dcompiler dwmapi windowsapp shell32 ole32)
+target_link_libraries(wp_core PUBLIC d3d11 d3d12 dxgi d3dcompiler mfplat mf mfreadwrite mfuuid dwmapi windowsapp shell32 ole32)
 
 # The OpenXR API layer
 add_library(XRWindowPanels SHARED src/layer.cpp)
@@ -62,14 +63,14 @@ set(WEBVIEW2_DIR "${CMAKE_SOURCE_DIR}/third_party/webview2")
 add_custom_target(control_app ALL
   COMMAND "${CSC}" /nologo /codepage:65001 /target:winexe /optimize+ /platform:x64
           "/out:$<TARGET_FILE_DIR:XRWindowPanels>/XRWindowPanelsControl.exe"
-          /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll
+          /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Management.dll
           /r:third_party\\webview2\\Microsoft.Web.WebView2.Core.dll
           /win32icon:assets\\icon.ico
-          control\\ControlPanel.cs control\\Input.cs control\\Ui.cs control\\Web.cs "${VERSION_CS_NATIVE}"
+          control\\ControlPanel.cs control\\Input.cs control\\Ui.cs control\\Web.cs control\\CropEditor.cs "${VERSION_CS_NATIVE}"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           "${WEBVIEW2_DIR}/Microsoft.Web.WebView2.Core.dll"
           "${WEBVIEW2_DIR}/WebView2Loader.dll"
           $<TARGET_FILE_DIR:XRWindowPanels>
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
   DEPENDS XRWindowPanels
-  SOURCES control/ControlPanel.cs control/Input.cs control/Ui.cs control/Web.cs)
+  SOURCES control/ControlPanel.cs control/Input.cs control/Ui.cs control/Web.cs control/CropEditor.cs)

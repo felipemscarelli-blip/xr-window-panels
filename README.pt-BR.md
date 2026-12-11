@@ -39,6 +39,20 @@ Para remover, use **`Uninstall.cmd`**. O `config.ini` é mantido.
   - A página anima no máximo nas **Atualizações/s** do painel, para um painel animado não rodar na taxa do seu monitor.
   - As páginas só abrem com um jogo VR conectado, para os painéis web ativos do perfil em uso, e ficam pausadas enquanto os painéis estão escondidos com `Ctrl+F12`. Cada página gasta uns 75 MB de memória (a primeira, uns 180 MB).
   - **Mostrar no monitor** traz a página para o seu monitor, para fazer login ou clicar nela. Logins e cookies ficam guardados em `%LOCALAPPDATA%\XRWindowPanels\WebView2`.
+- **Câmera (webcam)**: o segundo item da lista de janelas (`📷 Câmera (webcam)…`) transforma o painel numa câmera, por exemplo uma apontada para a mesa, para ver teclado, button box e as mãos sem tirar o headset.
+  - Escolha a **Câmera** e o **formato** (1280×720 · 60 fps por padrão, leve e rápido). A camada usa o formato mais próximo que a câmera oferece, decodificado na GPU.
+    - Recortar não cria pixels: um recorte pequeno de uma imagem 1280×720 tem poucos pixels e fica pouco nítido no VR. Para um recorte pequeno, escolha um formato maior, como 3840×2160 · 30 fps (a decodificação é na GPU, então o custo de CPU é quase o mesmo). O editor de recorte mostra quantos pixels da câmera o recorte usa e oferece a troca.
+  - **✂ Desenhar recorte…** abre uma foto da câmera onde você desenha, como um polígono, a parte que aparece: clique para pôr pontos, arraste um ponto para mover, clique numa linha para inserir um ponto, botão direito num ponto apaga, arraste por dentro para mover tudo. O que fica fora vira transparente no VR, e o painel encolhe para o tamanho do polígono. **Borda suave** esmaece a borda. O painel no VR acompanha cada mudança; **Cancelar** volta o recorte de antes.
+    - A foto vem do jogo quando ele está usando a câmera; senão, de uma captura rápida (`capture_test.exe`, instalado junto com o app). Ela fica salva em `%LOCALAPPDATA%\XRWindowPanels\camera_snapshot.bmp`.
+    - **Girar o recorte com o volante:** para uma câmera apontada para um volante que não é redondo (GT, fórmula). O recorte gira com o ângulo do volante, em volta do centro ⊕, e o painel fica com tamanho fixo (o quadrado que cobre o giro). A largura do painel continua sendo a do polígono, então ligar a opção não muda o tamanho do volante no VR.
+      - Tire a foto com o volante reto e arraste o ⊕ para o centro do volante. Com o editor aberto, o contorno tracejado mostra o recorte girado pelo ângulo atual do volante: gire o volante de verdade para conferir o centro e o sentido.
+      - **Rotação:** a mesma do software da base (por exemplo 900°). **Inverter:** se o recorte girar para o lado errado. **Atraso da câmera:** quanto a imagem da câmera chega atrasada (comece com 80 ms; se, numa virada rápida, o recorte girar antes da imagem, aumente; se depois, diminua).
+      - O volante é lido em segundo plano pelo Raw Input, inclusive com o jogo em foco. O app escolhe sozinho a base de um fabricante conhecido (Simagic, Fanatec, Moza, Logitech, Thrustmaster, Simucube, Asetek, Cammus); **Detectar volante** escolhe o eixo que se mexer quando você girar o volante. O app de controle precisa estar aberto (pode ficar na bandeja).
+      - Se o jogo muda a rotação da base por carro (por exemplo o iRacing ajustando a rotação automaticamente), ajuste a Rotação para a do carro. Com a câmera vendo o volante bem de lado, a perspectiva achata o giro e o encaixe fica menos preciso em ângulos grandes.
+  - **Espelhar** inverte esquerda e direita, **Virar** inverte em cima e embaixo; os dois juntos = câmera montada de cabeça para baixo.
+  - A câmera só é aberta com um jogo VR conectado e o painel ativo; desativar o painel libera a câmera.
+  - Uma câmera só pode ser usada por um programa de cada vez. Enquanto outro programa (Discord, OBS, Camo...) estiver com ela, o painel mostra **Câmera em uso por outro programa** e tenta de novo a cada poucos segundos. Enquanto o painel estiver com ela, esses programas não conseguem usá-la.
+  - A câmera do próprio headset normalmente fica com o software do headset e não pode ser usada aqui.
 - **O app de controle dentro do VR**: o primeiro painel é o próprio app, já ativo e com o cursor ligado, à sua direita. Use-o para ajustar tudo sem tirar o headset. Deixe o app aberto atrás do jogo (minimizado, ele vai para a bandeja e a janela some).
 - **Posição**: estes botões podem ser segurados para repetir.
   - Recentralizar (este painel) e Recentralizar todos
@@ -48,6 +62,7 @@ Para remover, use **`Uninstall.cmd`**. O `config.ini` é mantido.
   - Inclinar/girar
   - O "Passo" escolhe entre ajuste fino, normal e grosso.
 - **Aparência**: opacidade, remover cor de fundo (chroma key), transparência da própria janela.
+- **Mostrar** (qualquer painel): **Sempre**, **Ao olhar para baixo** (aparece suavemente quando você inclina a cabeça mais que o ângulo escolhido abaixo do horizonte, e some quando volta a olhar para frente), **Enquanto segura o atalho** (o atalho **Mostrar enquanto segura**, por exemplo um botão do volante), ou os dois. Útil para a câmera da mesa.
 - **Atualizações/s**: quantas vezes por segundo a imagem do painel é atualizada. Quanto menor, mais leve.
 - O rodapé mostra se há um jogo VR conectado, e o status de cada painel aparece no VR.
 
@@ -91,6 +106,7 @@ No app de controle, clique em **⌨ Atalhos...** e dê um duplo clique numa aç�
   - Mostrar/esconder todos
   - Próximo/anterior painel
   - Próximo perfil (fixa o perfil)
+  - Mostrar enquanto segura (painéis com essa opção em Mostrar)
   - Ativar/desativar painel
   - Mover ▲◀▶▼, Maior/Menor, Mais perto/longe, Inclinar/girar. Esses movimentos repetem enquanto o botão estiver pressionado.
 - **Qual painel se move**: as ações de movimento valem para o painel selecionado. Ao trocar de painel, ele ganha uma **borda amarela por 1,5 s no VR**, para você saber qual está selecionado.
@@ -129,6 +145,10 @@ Ferramenta de teste sem VR:
 capture_test --list
 capture_test --config
 capture_test "Google Chrome" saida.bmp
+capture_test --cameras
+capture_test --camera "EMEET" saida.bmp --size 1280x720 --fps 60 --crop 10,0,10,20 --mirror
+capture_test --camera "EMEET" saida.bmp --mask "0.1,0.1;0.9,0.1;0.5,0.9" --feather 4
+capture_test --camera "EMEET" saida.bmp --mask "0.4,0.45;0.6,0.45;0.6,0.55;0.4,0.55" --wheel 30 --pivot 0.5,0.5
 ```
 
 ## Limitações
