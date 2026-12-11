@@ -110,6 +110,14 @@ static XrVector3f Rotate(const XrQuaternionf& q, const XrVector3f& v) {
 static SharedBlock* g_shared = nullptr;
 static HANDLE g_sharedMapping = nullptr;
 
+// Executable name of the game this layer is loaded into, e.g. "iRacingSim64DX11.exe".
+static std::wstring GameExeName() {
+  wchar_t exe[MAX_PATH] = {};
+  GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  const wchar_t* name = wcsrchr(exe, L'\\');
+  return name ? name + 1 : exe;
+}
+
 static void OpenShared() {
   if (g_shared) return;
   g_sharedMapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
@@ -120,10 +128,7 @@ static void OpenShared() {
   if (!g_shared) return;
   g_shared->magic = kSharedMagic;
   g_shared->version = kSharedVersion;
-  wchar_t exe[MAX_PATH] = {};
-  GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  const wchar_t* name = wcsrchr(exe, L'\\');
-  wcsncpy_s(g_shared->app, name ? name + 1 : exe, _TRUNCATE);
+  wcsncpy_s(g_shared->app, GameExeName().c_str(), _TRUNCATE);
 }
 
 // ---------------------------------------------------------------------------
@@ -167,10 +172,22 @@ class ConfigWorker {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     const std::wstring path = ConfigPath();
     EnsureDefaultConfig(path);
-    FILETIME lastWrite{};
+    const std::wstring exe = GameExeName();
+    const std::wstring profilesDir = ProfilesDir();
+    std::wstring profilePath;     // active profile file ("" = config.ini)
+    std::wstring activeProfile = L"?";
+    // Write times of config.ini, the active profile file and the profiles folder (a profile
+    // added, removed or renamed by hand).
+    FILETIME lastWrite[3]{};
     int32_t lastSeq = INT32_MIN;
     int64_t nextFileCheck = 0;
     bool first = true;
+
+    auto writeTime = [](const std::wstring& p, FILETIME& out) {
+      WIN32_FILE_ATTRIBUTE_DATA a{};
+      out = {};
+      if (!p.empty() && GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a)) out = a.ftLastWriteTime;
+    };
 
     while (!st.stop_requested()) {
       bool reload = first;
@@ -182,17 +199,31 @@ class ConfigWorker {
         }
       }
       const int64_t now = QpcNow();
-      WIN32_FILE_ATTRIBUTE_DATA attr{};
-      bool haveAttr = false;
+      FILETIME times[3]{};
+      bool haveTimes = false;
       if (reload || now >= nextFileCheck) {
         nextFileCheck = now + QpcFreq();  // manual edits: checked once per second
-        haveAttr = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attr) != 0;
-        if (haveAttr && CompareFileTime(&attr.ftLastWriteTime, &lastWrite) != 0) reload = true;
+        writeTime(path, times[0]);
+        writeTime(profilePath, times[1]);
+        writeTime(profilesDir, times[2]);
+        haveTimes = true;
+        for (int i = 0; i < 3; ++i) {
+          if (CompareFileTime(&times[i], &lastWrite[i]) != 0) reload = true;
+        }
       }
       if (reload) {
         Config c;
-        if (LoadConfig(path, c)) {
-          if (haveAttr) lastWrite = attr.ftLastWriteTime;
+        if (LoadActiveConfig(exe, c)) {
+          if (c.profile != activeProfile) {
+            activeProfile = c.profile;
+            if (c.profile.empty()) Log("Using the default profile (config.ini)%s", c.pinned ? " - chosen in the control app" : "");
+            else Log("Using profile \"%s\"%s", Narrow(c.profile).c_str(), c.pinned ? " - chosen in the control app" : "");
+          }
+          if (c.profilePath != profilePath) {
+            profilePath = c.profilePath;
+            writeTime(profilePath, times[1]);
+          }
+          if (haveTimes) std::copy(std::begin(times), std::end(times), std::begin(lastWrite));
           std::lock_guard lock(m_mutex);
           m_pending = std::move(c);
           m_hasPending = true;
@@ -388,6 +419,10 @@ static void ApplyConfig(SessionState& s, const Config& cfg) {
   const bool highlight = !firstLoad && cfg.selectSeq != s.selectSeq;
   s.selectSeq = cfg.selectSeq;
   s.configLoaded = true;
+  if (g_shared) {
+    wcsncpy_s(g_shared->profile, cfg.profile.c_str(), _TRUNCATE);
+    g_shared->profilePinned = cfg.pinned ? 1 : 0;
+  }
 
   std::vector<std::unique_ptr<Panel>> old = std::move(s.panels);
   s.panels.clear();
@@ -484,7 +519,7 @@ static void ProcessRecenters(SessionState& s, XrTime displayTime) {
     p->anchor = anchor;
     p->anchorSpace = base;
     p->pendingRecenter = false;
-    if (s.saveRecenter) g_configWorker.QueueAnchor(p->cfg.section, saved);  // file IO off this thread
+    if (s.saveRecenter) g_configWorker.QueueAnchor(p->cfg.anchorKey, saved);  // file IO off this thread
     Log("Recentered [%s]", Narrow(p->cfg.section).c_str());
   }
 }

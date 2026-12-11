@@ -54,6 +54,19 @@ As mudanças aparecem no VR na hora. Ficam salvas em `%LOCALAPPDATA%\XRWindowPan
   - Se você refizer a configuração da sala no headset, recentralize de novo.
 - **Iniciar com o Windows**: marque a opção no rodapé do app. Ele passa a abrir junto com o Windows, já minimizado na bandeja, para os atalhos funcionarem desde o começo.
   - Abrir o app de novo (pelo atalho) traz a janela que já está aberta, sem abrir uma segunda cópia.
+- **Devolver o foco ao jogo** (opção no grupo Posição, desligada por padrão): quando você solta um botão de posição, o foco volta para o jogo. Alguns overlays somem quando o jogo fica em segundo plano (o Track Titan, por exemplo); com a opção ligada eles continuam aparecendo. Em jogo de tela cheia, o app de controle vai para trás do jogo.
+
+### Perfis
+
+Um perfil é um conjunto próprio de painéis. Use um por jogo, ou vários para o mesmo jogo (GT3 e Fórmula, por exemplo).
+
+- **Padrão**: os painéis que você já tinha. É usado quando nenhum outro perfil combina com o jogo.
+- **Novo perfil**: no menu ⋯ ao lado da lista de perfis. Se houver um jogo conectado, o perfil novo pode abrir sozinho com ele, e pode começar como cópia dos painéis atuais.
+- **Jogos deste perfil** (menu ⋯): os executáveis dos jogos que escolhem este perfil sozinhos, separados por `;` (por exemplo `iRacingSim64DX11.exe`). O botão **Adicionar o jogo conectado** preenche para você.
+- **Usar em todos os jogos** (menu ⋯): fixa o perfil, ignorando o jogo, até você escolher **Escolher pelo jogo** de novo. O atalho **Próximo perfil** fixa o perfil seguinte, para trocar pelo volante.
+- Com um jogo conectado, o app abre o perfil em uso e marca **Em uso no jogo**. Dá para editar outro perfil também; ele vale na próxima vez que for escolhido.
+- Cada perfil guarda as próprias posições de recentralização.
+- Arquivos: o perfil Padrão continua no `config.ini`; os outros ficam em `%LOCALAPPDATA%\XRWindowPanels\profiles\<nome>.ini`.
 
 ## Atalhos no jogo
 
@@ -70,6 +83,7 @@ No app de controle, clique em **⌨ Atalhos...** e dê um duplo clique numa aç�
   - Recentralizar (selecionado / todos)
   - Mostrar/esconder todos
   - Próximo/anterior painel
+  - Próximo perfil (fixa o perfil)
   - Ativar/desativar painel
   - Mover ▲◀▶▼, Maior/Menor, Mais perto/longe, Inclinar/girar. Esses movimentos repetem enquanto o botão estiver pressionado.
 - **Qual painel se move**: as ações de movimento valem para o painel selecionado. Ao trocar de painel, ele ganha uma **borda amarela por 1,5 s no VR**, para você saber qual está selecionado.

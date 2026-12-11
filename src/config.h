@@ -18,6 +18,7 @@ struct SavedAnchor {
 
 struct PanelConfig {
   std::wstring section;      // INI section name, e.g. "Panel1"
+  std::wstring anchorKey;    // its section in anchors.ini: "Panel1", or "<profile>|Panel1"
   std::wstring windowTitle;  // case-insensitive substring of the window title (optional)
   std::wstring processName;  // executable name, e.g. "chrome.exe" (optional)
   bool enabled = true;
@@ -60,6 +61,11 @@ struct Config {
   int selectSeq = 0;       // SelectSeq + Selected: briefly highlight the selected panel
   std::wstring selected;
   bool saveRecenter = false;  // SaveRecenter: persist recenter positions across sessions
+
+  // Profile the panels came from: empty = config.ini (default profile).
+  std::wstring profile;
+  std::wstring profilePath;  // <DataDir>\profiles\<profile>.ini
+  bool pinned = false;       // chosen by [Control] Profile= rather than by the game
 };
 
 std::wstring ConfigPath();   // <DataDir>\config.ini
@@ -69,5 +75,12 @@ void EnsureDefaultConfig(const std::wstring& path);
 // Reads the whole file in one go (atomic snapshot). Returns false - leaving `out` untouched -
 // when the file can't be read right now (e.g. being replaced by the control app).
 bool LoadConfig(const std::wstring& path, Config& out);
+
+std::wstring ProfilesDir();                 // <DataDir>\profiles
+std::vector<std::wstring> ListProfiles();   // profile names (file names without .ini), sorted
+// [Control] from config.ini, panels from the active profile: the one pinned in [Control]
+// Profile=, else the first profile whose Match= lists exeName, else config.ini itself.
+// Returns false - leaving `out` untouched - when a file can't be read right now.
+bool LoadActiveConfig(const std::wstring& exeName, Config& out);
 
 }  // namespace wp

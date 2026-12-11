@@ -8,7 +8,7 @@ namespace wp {
 
 constexpr wchar_t kSharedName[] = L"Local\\XRWindowPanels_Shared_v1";
 constexpr uint32_t kSharedMagic = 0x50575258;  // "XRWP"
-constexpr uint32_t kSharedVersion = 1;
+constexpr uint32_t kSharedVersion = 2;  // 2: profile fields after the panels
 constexpr int kMaxSharedPanels = 16;
 
 enum PanelState : int32_t {
@@ -37,10 +37,15 @@ struct SharedBlock {
   wchar_t app[64];            // +24  game executable name
   int32_t panelCount;         // +152
   SharedPanelStatus panels[kMaxSharedPanels];  // +156
+  // Version 2
+  wchar_t profile[64];        // +1436 active profile name ("" = default, config.ini)
+  int32_t profilePinned;      // +1564 1 = chosen in the control app, 0 = picked by the game
 };
 #pragma pack(pop)
 
 static_assert(sizeof(SharedPanelStatus) == 80);
 static_assert(offsetof(SharedBlock, panels) == 156);
+static_assert(offsetof(SharedBlock, profile) == 1436);
+static_assert(offsetof(SharedBlock, profilePinned) == 1564);
 
 }  // namespace wp

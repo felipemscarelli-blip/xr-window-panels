@@ -54,6 +54,19 @@ Changes show up in VR instantly. They are saved in `%LOCALAPPDATA%\XRWindowPanel
   - If you redo the room setup on your headset, recenter again.
 - **Start with Windows**: tick the option in the app's footer. The app then starts with Windows, minimized to the tray, so shortcuts work from the start.
   - Opening the app again (from the shortcut) brings up the window that is already running instead of a second copy.
+- **Give focus back to the game** (option in the Position group, off by default): after you release a position button, the game gets focus back. Some overlays hide while the game is in the background (Track Titan, for example); with this on they stay visible. In a fullscreen game the control app goes behind the game.
+
+### Profiles
+
+A profile is its own set of panels. Use one per game, or several for the same game (GT3 and Formula, for example).
+
+- **Default**: the panels you already had. It is used when no other profile matches the game.
+- **New profile**: in the ⋯ menu next to the profile list. If a game is connected, the new profile can be set to start automatically with it, and it can start as a copy of the current panels.
+- **Games for this profile** (⋯ menu): the game executables that pick this profile automatically, separated by `;` (for example `iRacingSim64DX11.exe`). The **Add the connected game** button fills it in for you.
+- **Use in every game** (⋯ menu): pins the profile, ignoring the game, until you choose **Choose by game** again. The **Next profile** shortcut pins the next profile, so you can switch from your wheel.
+- When a game is connected, the app opens the profile in use and marks it **In use in the game**. You can also edit another profile; it will be used the next time it is picked.
+- Each profile keeps its own remembered recenter positions.
+- Files: the Default profile stays in `config.ini`; the others are in `%LOCALAPPDATA%\XRWindowPanels\profiles\<name>.ini`.
 
 ## In-game shortcuts
 
@@ -70,6 +83,7 @@ In the control app, click **⌨ Shortcuts...** and double-click an action. Then 
   - Recenter (selected / all)
   - Show/hide all
   - Next/previous panel
+  - Next profile (pins it)
   - Enable/disable panel
   - Move ▲◀▶▼, Bigger/Smaller, Nearer/Further, Tilt/turn. These moves repeat while the button is held.
 - **Which panel moves**: move actions apply to the selected panel. When you switch panels, it gets a **yellow border for 1.5 s in VR**, so you know which one is selected.

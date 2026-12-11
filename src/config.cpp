@@ -2,6 +2,7 @@
 
 #include "log.h"
 
+#include <algorithm>
 #include <cwchar>
 #include <cwctype>
 #include <unordered_map>
@@ -220,23 +221,23 @@ static SavedAnchor LoadAnchor(const Ini& anchors, const std::wstring& section) {
   return a;
 }
 
-bool LoadConfig(const std::wstring& path, Config& cfg) {
-  Ini ini;
-  if (!ini.Load(path)) return false;  // keep the previous config
-  Ini anchors;
-  anchors.Load(AnchorsPath());  // optional file
-
-  cfg = Config{};
+static void LoadControl(const Ini& ini, Config& cfg) {
   cfg.recenterAllSeq = ini.GetInt(L"Control", L"RecenterAll", 0);
   cfg.toggleAllSeq = ini.GetInt(L"Control", L"ToggleAll", 0);
   cfg.selectSeq = ini.GetInt(L"Control", L"SelectSeq", 0);
   cfg.selected = ini.Get(L"Control", L"Selected");
   cfg.saveRecenter = ini.GetBool(L"Control", L"SaveRecenter", false);
+}
 
+// [PanelN] sections of a config or profile file. anchorPrefix keeps each profile's saved
+// recenter positions apart in anchors.ini ("" for config.ini, "<profile>|" for a profile).
+static void LoadPanels(const Ini& ini, const Ini& anchors, const std::wstring& anchorPrefix,
+                       std::vector<PanelConfig>& out) {
   for (const auto& sec : ini.Sections()) {
     if (_wcsnicmp(sec.c_str(), L"Panel", 5) != 0) continue;
     PanelConfig pc;
     pc.section = sec;
+    pc.anchorKey = anchorPrefix + sec;
     pc.windowTitle = ini.Get(sec, L"Window");
     pc.processName = ini.Get(sec, L"Process");
     pc.monitor = ini.Get(sec, L"Monitor");
@@ -263,9 +264,105 @@ bool LoadConfig(const std::wstring& path, Config& cfg) {
     std::wstring kind = ini.Get(sec, L"WindowKind");
     pc.windowKind = _wcsicmp(kind.c_str(), L"overlay") == 0 ? 1 : (_wcsicmp(kind.c_str(), L"window") == 0 ? 2 : 0);
     pc.recenterSeq = ini.GetInt(sec, L"RecenterSeq", 0);
-    pc.savedAnchor = LoadAnchor(anchors, pc.section);
-    cfg.panels.push_back(std::move(pc));
+    pc.savedAnchor = LoadAnchor(anchors, pc.anchorKey);
+    out.push_back(std::move(pc));
   }
+}
+
+bool LoadConfig(const std::wstring& path, Config& cfg) {
+  Ini ini;
+  if (!ini.Load(path)) return false;  // keep the previous config
+  Ini anchors;
+  anchors.Load(AnchorsPath());  // optional file
+
+  cfg = Config{};
+  LoadControl(ini, cfg);
+  LoadPanels(ini, anchors, L"", cfg.panels);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Profiles: <DataDir>\profiles\<name>.ini, each with
+//   [Profile]  Match=game.exe;other.exe   (games that use it automatically)
+// followed by [PanelN] sections like config.ini. config.ini is the default profile.
+
+std::wstring ProfilesDir() { return DataDir() + L"\\profiles"; }
+
+static bool MatchesExe(const std::wstring& match, const std::wstring& exe) {
+  std::wstring e = exe;
+  if (e.size() > 4 && _wcsicmp(e.c_str() + e.size() - 4, L".exe") == 0) e.resize(e.size() - 4);
+  size_t pos = 0;
+  while (pos <= match.size()) {
+    size_t end = match.find_first_of(L";,", pos);
+    if (end == std::wstring::npos) end = match.size();
+    std::wstring item = match.substr(pos, end - pos);
+    pos = end + 1;
+    size_t a = item.find_first_not_of(L" \t\"");
+    if (a == std::wstring::npos) continue;
+    item = item.substr(a, item.find_last_not_of(L" \t\"") - a + 1);
+    if (item.size() > 4 && _wcsicmp(item.c_str() + item.size() - 4, L".exe") == 0) item.resize(item.size() - 4);
+    if (_wcsicmp(item.c_str(), e.c_str()) == 0) return true;
+  }
+  return false;
+}
+
+std::vector<std::wstring> ListProfiles() {
+  std::vector<std::wstring> names;
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW((ProfilesDir() + L"\\*.ini").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return names;
+  do {
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    std::wstring n = fd.cFileName;
+    if (n.size() <= 4 || _wcsicmp(n.c_str() + n.size() - 4, L".ini") != 0) continue;  // "*.ini" also matches "*.inix"
+    names.push_back(n.substr(0, n.size() - 4));
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  std::sort(names.begin(), names.end(), [](const std::wstring& a, const std::wstring& b) {
+    return _wcsicmp(a.c_str(), b.c_str()) < 0;
+  });
+  return names;
+}
+
+bool LoadActiveConfig(const std::wstring& exeName, Config& cfg) {
+  Ini ini;
+  if (!ini.Load(ConfigPath())) return false;
+  Ini anchors;
+  anchors.Load(AnchorsPath());
+
+  Config c;
+  LoadControl(ini, c);
+
+  // [Control] Profile= pins a profile by name ("*" = the default profile); empty = by game.
+  std::wstring name;
+  const std::wstring pinned = ini.Get(L"Control", L"Profile");
+  if (pinned == L"*") {
+    c.pinned = true;
+  } else if (!pinned.empty() &&
+             GetFileAttributesW((ProfilesDir() + L"\\" + pinned + L".ini").c_str()) != INVALID_FILE_ATTRIBUTES) {
+    name = pinned;
+    c.pinned = true;
+  } else {
+    for (const auto& n : ListProfiles()) {
+      Ini prof;
+      if (prof.Load(ProfilesDir() + L"\\" + n + L".ini") && MatchesExe(prof.Get(L"Profile", L"Match"), exeName)) {
+        name = n;
+        break;
+      }
+    }
+  }
+
+  if (name.empty()) {
+    LoadPanels(ini, anchors, L"", c.panels);
+  } else {
+    Ini prof;
+    const std::wstring path = ProfilesDir() + L"\\" + name + L".ini";
+    if (!prof.Load(path)) return false;  // being replaced: keep the previous config
+    LoadPanels(prof, anchors, name + L"|", c.panels);
+    c.profile = name;
+    c.profilePath = path;
+  }
+  cfg = std::move(c);
   return true;
 }
 

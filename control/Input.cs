@@ -400,6 +400,7 @@ namespace XRWindowPanels
             new ActionDef("toggleAll",  L.T("Show / hide all", "Mostrar / esconder todos"),         false),
             new ActionDef("nextPanel",  L.T("Next panel", "Próximo painel"),                   false),
             new ActionDef("prevPanel",  L.T("Previous panel", "Painel anterior"),                  false),
+            new ActionDef("nextProfile",L.T("Next profile (pins it)", "Próximo perfil (fixa o perfil)"), false),
             new ActionDef("togglePanel",L.T("Enable / disable selected panel", "Ativar / desativar painel selecionado"), false),
             new ActionDef("up",         L.T("Move up", "Mover para cima"),                  true),
             new ActionDef("down",       L.T("Move down", "Mover para baixo"),                 true),

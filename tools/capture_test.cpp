@@ -87,13 +87,19 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   if (argc >= 2 && std::wstring(argv[1]) == L"--config") {
+    // capture_test --config [game.exe]: what the layer would load inside that game
+    const std::wstring exe = argc >= 3 ? argv[2] : L"iRacingSim64DX11.exe";
     Config cfg;
-    if (!LoadConfig(ConfigPath(), cfg)) {
+    if (!LoadActiveConfig(exe, cfg)) {
       printf("FAIL: could not read %s\n", Narrow(ConfigPath()).c_str());
       return 1;
     }
-    printf("%s: RecenterAll=%d, %zu panel(s)\n", Narrow(ConfigPath()).c_str(), cfg.recenterAllSeq,
-           cfg.panels.size());
+    printf("%s: RecenterAll=%d\n", Narrow(ConfigPath()).c_str(), cfg.recenterAllSeq);
+    printf("profiles:");
+    for (auto& n : ListProfiles()) printf(" \"%s\"", Narrow(n).c_str());
+    printf("\nfor %s -> %s%s, %zu panel(s)\n", Narrow(exe).c_str(),
+           cfg.profile.empty() ? "default (config.ini)" : ("profile \"" + Narrow(cfg.profile) + "\"").c_str(),
+           cfg.pinned ? " [pinned]" : "", cfg.panels.size());
     for (auto& p : cfg.panels) {
       printf("  [%s] window=\"%s\" process=\"%s\" monitor=\"%s\" enabled=%d pos=(%.3f %.3f %.3f) yaw=%.1f pitch=%.1f "
              "width=%.3f opacity=%.2f chroma=%d key=(%.2f %.2f %.2f) tol=%.2f fps=%d recenter=%d\n",
@@ -101,8 +107,8 @@ int wmain(int argc, wchar_t** argv) {
              p.enabled, p.x, p.y, p.z, p.yawDeg, p.pitchDeg, p.widthM, p.opacity, p.chromaKey,
              p.keyColor[0], p.keyColor[1], p.keyColor[2], p.keyTolerance, p.maxFps, p.recenterSeq);
       if (p.savedAnchor.valid) {
-        printf("      saved recenter: %s space, pos=(%.3f %.3f %.3f) yaw=%.3f rad\n",
-               p.savedAnchor.stage ? "stage" : "local", p.savedAnchor.x, p.savedAnchor.y,
+        printf("      saved recenter [%s]: %s space, pos=(%.3f %.3f %.3f) yaw=%.3f rad\n",
+               Narrow(p.anchorKey).c_str(), p.savedAnchor.stage ? "stage" : "local", p.savedAnchor.x, p.savedAnchor.y,
                p.savedAnchor.z, p.savedAnchor.yaw);
       }
     }

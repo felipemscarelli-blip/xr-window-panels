@@ -101,16 +101,51 @@ namespace XRWindowPanels
         {
             return (Enabled ? "" : "[off] ") + DisplayName;
         }
+
+        public PanelData Clone() { return (PanelData)MemberwiseClone(); }
+    }
+
+    // A named set of panels. The default profile lives in config.ini; the others in
+    // profiles\<Name>.ini with a [Profile] Match= list of games that pick it automatically.
+    class Profile
+    {
+        public string Name = "";   // "" = default profile (config.ini)
+        public string Match = "";  // "game.exe;other.exe"
+        public readonly List<PanelData> Panels = new List<PanelData>();
+        public bool IsDefault { get { return Name.Length == 0; } }
+        public string Label { get { return IsDefault ? L.T("Default", "Padrão") : Name; } }
+        public override string ToString() { return Label; }
+
+        public bool MatchesGame(string exe)
+        {
+            string e = StripExe(exe);
+            foreach (string part in Match.Split(';', ','))
+            {
+                string m = StripExe(part.Trim().Trim('"'));
+                if (m.Length > 0 && string.Equals(m, e, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+        static string StripExe(string s)
+        {
+            return s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? s.Substring(0, s.Length - 4) : s;
+        }
     }
 
     class ConfigFile
     {
-        public readonly string Path;
-        public readonly List<PanelData> Panels = new List<PanelData>();
+        public readonly string Path, Dir, ProfilesDir;
+        public readonly Profile Default = new Profile();
+        public readonly List<Profile> Profiles = new List<Profile>();  // the others, sorted by name
+        public Profile Current;  // the profile being edited
+        public List<PanelData> Panels { get { return Current.Panels; } }
+
         public int RecenterAll, ToggleAll, SelectSeq;
         public bool SaveRecenter;  // remember recenter positions across game sessions
         public bool ReturnFocus;   // control app only: hand focus back to the game after the position buttons
         public string Selected;  // section highlighted in VR after SelectSeq changes
+        public string Pinned = "";  // [Control] Profile=: "" = by game, "*" = default, else a profile name
+        public readonly List<string> KnownGames = new List<string>();  // [Control] Games=: games seen with the layer
 
         public ConfigFile()
         {
@@ -119,29 +154,49 @@ namespace XRWindowPanels
             if (string.IsNullOrEmpty(dir))
                 dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XRWindowPanels");
             Directory.CreateDirectory(dir);
+            Dir = dir;
             Path = System.IO.Path.Combine(dir, "config.ini");
+            ProfilesDir = System.IO.Path.Combine(dir, "profiles");
+            Current = Default;
         }
 
-        string Read(string sec, string key, string def)
+        public IEnumerable<Profile> All
+        {
+            get { yield return Default; foreach (var p in Profiles) yield return p; }
+        }
+
+        public Profile Find(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name == "*") return Default;
+            foreach (var p in Profiles) if (string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)) return p;
+            return null;
+        }
+
+        public string ProfilePath(Profile p)
+        {
+            return p.IsDefault ? Path : System.IO.Path.Combine(ProfilesDir, p.Name + ".ini");
+        }
+
+        static string Read(string file, string sec, string key, string def)
         {
             var sb = new StringBuilder(1024);
-            Native.GetPrivateProfileString(sec, key, def, sb, sb.Capacity, Path);
+            Native.GetPrivateProfileString(sec, key, def, sb, sb.Capacity, file);
             return sb.ToString();
         }
-        float ReadF(string sec, string key, float def)
+        static float ReadF(string file, string sec, string key, float def)
         {
-            string s = Read(sec, key, "").Replace(',', '.');
+            string s = Read(file, sec, key, "").Replace(',', '.');
             float v;
             return float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : def;
         }
-        int ReadI(string sec, string key, int def)
+        static int ReadI(string file, string sec, string key, int def)
         {
             int v;
-            return int.TryParse(Read(sec, key, ""), out v) ? v : def;
+            return int.TryParse(Read(file, sec, key, ""), out v) ? v : def;
         }
-        bool ReadB(string sec, string key, bool def)
+        static bool ReadB(string file, string sec, string key, bool def)
         {
-            string s = Read(sec, key, "");
+            string s = Read(file, sec, key, "");
             if (s.Length == 0) return def;
             char c = char.ToLowerInvariant(s[0]);
             return c == '1' || c == 't' || c == 's';
@@ -149,11 +204,13 @@ namespace XRWindowPanels
 
         public void Load()
         {
-            Panels.Clear();
+            Default.Panels.Clear();
+            Profiles.Clear();
+            Current = Default;
             if (!File.Exists(Path))
             {
                 // First run: start with the control app itself as a panel, so it can be used from inside VR.
-                Panels.Add(new PanelData
+                Default.Panels.Add(new PanelData
                 {
                     Section = "Panel1", Window = "XR Window Panels", Process = "XRWindowPanelsControl.exe",
                     ShowCursor = true, X = 0.4f, Y = -0.1f, Z = -0.6f, Yaw = -30f, Width = 0.4f
@@ -161,54 +218,71 @@ namespace XRWindowPanels
                 Save();
                 return;
             }
-            RecenterAll = ReadI("Control", "RecenterAll", 0);
-            ToggleAll = ReadI("Control", "ToggleAll", 0);
-            SelectSeq = ReadI("Control", "SelectSeq", 0);
-            SaveRecenter = ReadB("Control", "SaveRecenter", false);
-            ReturnFocus = ReadB("Control", "ReturnFocus", false);
+            RecenterAll = ReadI(Path, "Control", "RecenterAll", 0);
+            ToggleAll = ReadI(Path, "Control", "ToggleAll", 0);
+            SelectSeq = ReadI(Path, "Control", "SelectSeq", 0);
+            SaveRecenter = ReadB(Path, "Control", "SaveRecenter", false);
+            ReturnFocus = ReadB(Path, "Control", "ReturnFocus", false);
+            Pinned = Read(Path, "Control", "Profile", "");
+            KnownGames.Clear();
+            foreach (string g in Read(Path, "Control", "Games", "").Split(';'))
+                if (g.Trim().Length > 0) KnownGames.Add(g.Trim());
+            ReadPanels(Path, Default.Panels);
+
+            if (Directory.Exists(ProfilesDir))
+            {
+                foreach (string f in Directory.GetFiles(ProfilesDir, "*.ini"))
+                {
+                    if (!f.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)) continue;  // "*.ini" also matches "*.inix"
+                    var p = new Profile { Name = System.IO.Path.GetFileNameWithoutExtension(f) };
+                    p.Match = Read(f, "Profile", "Match", "");
+                    ReadPanels(f, p.Panels);
+                    Profiles.Add(p);
+                }
+                SortProfiles();
+            }
+            if (Pinned.Length > 0 && Pinned != "*" && Find(Pinned) == null) Pinned = "";  // pinned profile is gone
+        }
+
+        void SortProfiles()
+        {
+            Profiles.Sort(delegate (Profile a, Profile b) { return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase); });
+        }
+
+        static void ReadPanels(string file, List<PanelData> list)
+        {
             var buf = new char[32768];
-            int n = Native.GetPrivateProfileSectionNames(buf, buf.Length, Path);
+            int n = Native.GetPrivateProfileSectionNames(buf, buf.Length, file);
             foreach (string sec in new string(buf, 0, n).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 if (!sec.StartsWith("Panel", StringComparison.OrdinalIgnoreCase)) continue;
                 var p = new PanelData();
                 p.Section = sec;
-                p.Window = Read(sec, "Window", "");
-                p.Process = Read(sec, "Process", "");
-                p.Enabled = ReadB(sec, "Enabled", true);
-                p.ShowCursor = ReadB(sec, "ShowCursor", false);
-                p.WindowKind = Read(sec, "WindowKind", "").ToLowerInvariant();
-                p.Monitor = Read(sec, "Monitor", "");
-                p.X = ReadF(sec, "X", p.X); p.Y = ReadF(sec, "Y", p.Y); p.Z = ReadF(sec, "Z", p.Z);
-                p.Yaw = ReadF(sec, "Yaw", 0); p.Pitch = ReadF(sec, "Pitch", 0);
-                p.Width = ReadF(sec, "Width", p.Width);
-                p.Opacity = ReadF(sec, "Opacity", 1);
-                p.UseWindowAlpha = ReadB(sec, "UseWindowAlpha", false);
-                p.ChromaKey = ReadB(sec, "ChromaKey", false);
-                p.KeyColor = Read(sec, "KeyColor", "#000000");
-                p.KeyTolerance = ReadF(sec, "KeyTolerance", 0.1f);
-                p.MaxFps = ReadI(sec, "MaxFps", 30);
-                p.RecenterSeq = ReadI(sec, "RecenterSeq", 0);
-                Panels.Add(p);
+                p.Window = Read(file, sec, "Window", "");
+                p.Process = Read(file, sec, "Process", "");
+                p.Enabled = ReadB(file, sec, "Enabled", true);
+                p.ShowCursor = ReadB(file, sec, "ShowCursor", false);
+                p.WindowKind = Read(file, sec, "WindowKind", "").ToLowerInvariant();
+                p.Monitor = Read(file, sec, "Monitor", "");
+                p.X = ReadF(file, sec, "X", p.X); p.Y = ReadF(file, sec, "Y", p.Y); p.Z = ReadF(file, sec, "Z", p.Z);
+                p.Yaw = ReadF(file, sec, "Yaw", 0); p.Pitch = ReadF(file, sec, "Pitch", 0);
+                p.Width = ReadF(file, sec, "Width", p.Width);
+                p.Opacity = ReadF(file, sec, "Opacity", 1);
+                p.UseWindowAlpha = ReadB(file, sec, "UseWindowAlpha", false);
+                p.ChromaKey = ReadB(file, sec, "ChromaKey", false);
+                p.KeyColor = Read(file, sec, "KeyColor", "#000000");
+                p.KeyTolerance = ReadF(file, sec, "KeyTolerance", 0.1f);
+                p.MaxFps = ReadI(file, sec, "MaxFps", 30);
+                p.RecenterSeq = ReadI(file, sec, "RecenterSeq", 0);
+                list.Add(p);
             }
         }
 
         static string F(float v) { return v.ToString("0.####", CultureInfo.InvariantCulture); }
 
-        public void Save()
+        static void WritePanels(StringBuilder sb, List<PanelData> panels)
         {
-            var sb = new StringBuilder();
-            sb.AppendLine("; XR Window Panels - written by XRWindowPanelsControl.exe");
-            sb.AppendLine("; In-game shortcuts: Ctrl+F12 show/hide, Ctrl+F11 recenter all.");
-            sb.AppendLine();
-            sb.AppendLine("[Control]");
-            sb.AppendLine("RecenterAll=" + RecenterAll);
-            sb.AppendLine("ToggleAll=" + ToggleAll);
-            sb.AppendLine("SelectSeq=" + SelectSeq);
-            sb.AppendLine("Selected=" + (Selected ?? ""));
-            sb.AppendLine("SaveRecenter=" + (SaveRecenter ? 1 : 0));
-            sb.AppendLine("ReturnFocus=" + (ReturnFocus ? 1 : 0));
-            foreach (var p in Panels)
+            foreach (var p in panels)
             {
                 sb.AppendLine();
                 sb.AppendLine("[" + p.Section + "]");
@@ -232,15 +306,55 @@ namespace XRWindowPanels
                 sb.AppendLine("MaxFps=" + p.MaxFps);
                 sb.AppendLine("RecenterSeq=" + p.RecenterSeq);
             }
-            // Write a temp file and swap it in, so the layer never reads a half-written file.
-            string tmp = Path + ".tmp";
-            File.WriteAllText(tmp, sb.ToString(), Encoding.Unicode);  // UTF-16 + BOM
+        }
+
+        // Writes config.ini ([Control] + the default profile) and, when another profile is being
+        // edited, that profile's file too.
+        public void Save()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("; XR Window Panels - written by XRWindowPanelsControl.exe");
+            sb.AppendLine("; In-game shortcuts: Ctrl+F12 show/hide, Ctrl+F11 recenter all.");
+            sb.AppendLine("; Panels below are the default profile; other profiles are in the profiles folder.");
+            sb.AppendLine();
+            sb.AppendLine("[Control]");
+            sb.AppendLine("RecenterAll=" + RecenterAll);
+            sb.AppendLine("ToggleAll=" + ToggleAll);
+            sb.AppendLine("SelectSeq=" + SelectSeq);
+            sb.AppendLine("Selected=" + (Selected ?? ""));
+            sb.AppendLine("SaveRecenter=" + (SaveRecenter ? 1 : 0));
+            sb.AppendLine("ReturnFocus=" + (ReturnFocus ? 1 : 0));
+            sb.AppendLine("Profile=" + Pinned);
+            sb.AppendLine("Games=" + string.Join(";", KnownGames.ToArray()));
+            WritePanels(sb, Default.Panels);
+            if (!Current.IsDefault) SaveProfile(Current);  // before config.ini: the layer reloads on its change
+            WriteAtomic(Path, sb.ToString());
+        }
+
+        public void SaveProfile(Profile p)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("; XR Window Panels profile - written by XRWindowPanelsControl.exe");
+            sb.AppendLine("; Match: games (executable names, separated by ;) that use this profile automatically.");
+            sb.AppendLine();
+            sb.AppendLine("[Profile]");
+            sb.AppendLine("Match=" + p.Match);
+            WritePanels(sb, p.Panels);
+            Directory.CreateDirectory(ProfilesDir);
+            WriteAtomic(ProfilePath(p), sb.ToString());
+        }
+
+        // Write a temp file and swap it in, so the layer never reads a half-written file.
+        static void WriteAtomic(string path, string text)
+        {
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, text, Encoding.Unicode);  // UTF-16 + BOM
             for (int attempt = 0; ; attempt++)
             {
                 try
                 {
-                    if (File.Exists(Path)) File.Replace(tmp, Path, null);
-                    else File.Move(tmp, Path);
+                    if (File.Exists(path)) File.Replace(tmp, path, null);
+                    else File.Move(tmp, path);
                     break;
                 }
                 catch (IOException)
@@ -260,6 +374,57 @@ namespace XRWindowPanels
                 if (int.TryParse(p.Section.Substring(5), out n) && n > max) max = n;
             }
             return "Panel" + (max + 1);
+        }
+
+        // ---- Profile management
+
+        // null when the name is fine, otherwise the reason it can't be used.
+        public string CheckName(string name, Profile except)
+        {
+            if (name.Length == 0) return L.T("Type a name.", "Digite um nome.");
+            if (name == "*" || name.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0 || name.EndsWith(".") || name.Contains("|"))
+                return L.T("The name can't contain \\ / : * ? \" < > |", "O nome não pode ter \\ / : * ? \" < > |");
+            foreach (var p in All)
+                if (p != except && string.Equals(p.Label, name, StringComparison.OrdinalIgnoreCase))
+                    return L.T("There is already a profile with this name.", "Já existe um perfil com esse nome.");
+            return null;
+        }
+
+        public Profile CreateProfile(string name, string match, Profile copyFrom)
+        {
+            var p = new Profile { Name = name, Match = match };
+            if (copyFrom != null)
+                foreach (var panel in copyFrom.Panels) p.Panels.Add(panel.Clone());
+            SaveProfile(p);
+            Profiles.Add(p);
+            SortProfiles();
+            return p;
+        }
+
+        public void RenameProfile(Profile p, string name)
+        {
+            File.Move(ProfilePath(p), System.IO.Path.Combine(ProfilesDir, name + ".ini"));
+            if (string.Equals(Pinned, p.Name, StringComparison.OrdinalIgnoreCase)) Pinned = name;
+            p.Name = name;
+            SortProfiles();
+        }
+
+        public void DeleteProfile(Profile p)
+        {
+            File.Delete(ProfilePath(p));
+            Profiles.Remove(p);
+            if (string.Equals(Pinned, p.Name, StringComparison.OrdinalIgnoreCase)) Pinned = "";
+            if (Current == p) Current = Default;
+        }
+
+        // The profile the layer would pick for this game (same rules as src/config.cpp).
+        public Profile ProfileFor(string exe)
+        {
+            if (Pinned == "*") return Default;
+            if (Pinned.Length > 0) { var pinned = Find(Pinned); if (pinned != null) return pinned; }
+            if (!string.IsNullOrEmpty(exe))
+                foreach (var p in Profiles) if (p.MatchesGame(exe)) return p;
+            return Default;
         }
     }
 
@@ -315,6 +480,16 @@ namespace XRWindowPanels
                 return true;
             }
             return false;
+        }
+
+        // Version 2 layers report the profile they use. name "" = default profile.
+        public bool ActiveProfile(out string name, out bool pinned)
+        {
+            name = ""; pinned = false;
+            if (_view == null || _view.ReadUInt32(4) < 2 || _view.Capacity < 1568) return false;
+            name = ReadString(1436, 64);
+            pinned = _view.ReadInt32(1564) != 0;
+            return true;
         }
 
         string ReadString(long offset, int maxChars)
@@ -433,6 +608,11 @@ namespace XRWindowPanels
         RoundButton _color;
         RoundField _titleField, _processField;
         bool _connected;
+        ComboBox _profiles;
+        Label _profileInfo;
+        string _gameExe = "";            // connected game, "" when none
+        string _gameProfile;             // profile the layer reports (null = unknown / not connected)
+        bool _gamePinned;
         string _lastStatus = "";
         readonly List<Control> _panelControls = new List<Control>();
         readonly Dictionary<string, Action<PanelData, float>> _moves = new Dictionary<string, Action<PanelData, float>>();
@@ -499,6 +679,8 @@ namespace XRWindowPanels
             _returnFocus.Checked = _cfg.ReturnFocus;
             _loading = false;
             WatchForeground();
+            _cfg.Current = _cfg.ProfileFor("");
+            RefreshProfiles();
             RefreshPanelList(null);
             RefreshWindows();
             Shown += delegate { RefreshWindows(); };  // our own window only exists in the list once shown
@@ -590,6 +772,7 @@ namespace XRWindowPanels
                 case "togglePanel":
                     if (Current != null) { _enabled.Checked = !_enabled.Checked; }
                     break;
+                case "nextProfile": CycleProfile(); break;
                 case "nextPanel":
                 case "prevPanel":
                     int n = _list.Items.Count;
@@ -604,7 +787,7 @@ namespace XRWindowPanels
         void HighlightSelected()
         {
             var p = Current;
-            if (p == null) return;
+            if (p == null || (_connected && !LiveEditing)) return;  // that section belongs to another profile in VR
             _cfg.Selected = p.Section;
             _cfg.SelectSeq++;
             Save();
@@ -644,6 +827,226 @@ namespace XRWindowPanels
             Native.SetForegroundWindow(_lastOtherWindow);
         }
 
+        // ---------------- Profiles
+
+        // True when the profile on screen is the one the game is using (or no game is connected).
+        bool LiveEditing { get { return _connected && (_gameProfile == null || _gameProfile == _cfg.Current.Name); } }
+
+        bool IsPinned(Profile p)
+        {
+            return p.IsDefault ? _cfg.Pinned == "*" : string.Equals(_cfg.Pinned, p.Name, StringComparison.OrdinalIgnoreCase);
+        }
+
+        void RefreshProfiles()
+        {
+            bool was = _loading;
+            _loading = true;
+            _profiles.Items.Clear();
+            foreach (var p in _cfg.All) _profiles.Items.Add(p);
+            _profiles.SelectedItem = _cfg.Current;
+            _loading = was;
+            UpdateProfileInfo();
+        }
+
+        void EditProfile(Profile p)
+        {
+            if (_saveDirty) { _saveDirty = false; SaveNow(); }  // the last change belongs to the previous profile
+            _cfg.Current = p;
+            RefreshProfiles();
+            RefreshPanelList(null);
+        }
+
+        void ReloadFromDisk()
+        {
+            if (_saveDirty) { _saveDirty = false; SaveNow(); }
+            string name = _cfg.Current.Name;
+            _cfg.Load();
+            _cfg.Current = _cfg.Find(name) ?? _cfg.Default;
+            RefreshProfiles();
+            RefreshPanelList(null);
+        }
+
+        void UpdateProfileInfo()
+        {
+            if (_profileInfo == null) return;
+            var p = _cfg.Current;
+            string rule = IsPinned(p) ? L.T("Pinned: used in every game", "Fixo: usado em todos os jogos")
+                        : p.IsDefault ? L.T("Used when no profile matches", "Usado quando nenhum perfil combina")
+                        : p.Match.Length > 0 ? L.T("Games: ", "Jogos: ") + p.Match.Replace(";", "; ")
+                        : L.T("No game set (⋯ › Games)", "Nenhum jogo definido (⋯ › Jogos)");
+            string status = "";
+            bool live = false;
+            if (_gameProfile != null)
+            {
+                live = _gameProfile == p.Name;
+                if (live) status = L.T("● In use in the game", "● Em uso no jogo");
+                else
+                {
+                    var g = _cfg.Find(_gameProfile);
+                    status = L.T("○ The game uses: ", "○ O jogo usa: ") + (g != null ? g.Label : _gameProfile);
+                }
+            }
+            string text = status.Length > 0 ? status + "\n" + rule : rule;
+            if (_profileInfo.Text != text) _profileInfo.Text = text;
+            _profileInfo.ForeColor = live ? Theme.Ok : Theme.Muted;
+        }
+
+        void ShowProfileMenu(Control anchor)
+        {
+            var p = _cfg.Current;
+            var menu = new ContextMenuStrip();
+            menu.Items.Add(L.T("New profile...", "Novo perfil..."), null, delegate { NewProfile(); });
+            var games = menu.Items.Add(L.T("Games for this profile...", "Jogos deste perfil..."), null, delegate { EditGames(); });
+            var rename = menu.Items.Add(L.T("Rename...", "Renomear..."), null, delegate { RenameProfile(); });
+            var delete = menu.Items.Add(L.T("Delete", "Excluir"), null, delegate { DeleteProfile(); });
+            games.Enabled = rename.Enabled = delete.Enabled = !p.IsDefault;
+            menu.Items.Add(new ToolStripSeparator());
+            var auto = new ToolStripMenuItem(L.T("Choose by game (automatic)", "Escolher pelo jogo (automático)")) { Checked = _cfg.Pinned.Length == 0 };
+            auto.Click += delegate { _cfg.Pinned = ""; Save(); UpdateProfileInfo(); };
+            var pin = new ToolStripMenuItem(string.Format(L.T("Use \"{0}\" in every game", "Usar \"{0}\" em todos os jogos"), p.Label)) { Checked = IsPinned(p) };
+            pin.Click += delegate { _cfg.Pinned = p.IsDefault ? "*" : p.Name; Save(); UpdateProfileInfo(); };
+            menu.Items.Add(auto);
+            menu.Items.Add(pin);
+            menu.Closed += delegate { BeginInvoke((MethodInvoker)menu.Dispose); };
+            menu.Show(anchor, new Point(0, anchor.Height));
+        }
+
+        // A running game that no profile picks yet: offered when creating a profile.
+        string UnmatchedGame()
+        {
+            if (_gameExe.Length == 0) return null;
+            foreach (var p in _cfg.Profiles) if (p.MatchesGame(_gameExe)) return null;
+            return _gameExe;
+        }
+
+        void NewProfile()
+        {
+            string game = UnmatchedGame();
+            string suggestion = game != null ? System.IO.Path.GetFileNameWithoutExtension(game) : "";
+            if (_cfg.CheckName(suggestion, null) != null) suggestion = "";
+            using (var f = new PromptForm(L.T("New profile", "Novo perfil"), L.T("Profile name", "Nome do perfil"), suggestion))
+            {
+                CheckBox useGame = game != null ? f.AddCheck(string.Format(L.T("Use automatically with {0}", "Usar automaticamente com {0}"), game), true) : null;
+                CheckBox copy = f.AddCheck(string.Format(L.T("Start with a copy of the panels of \"{0}\"", "Começar com uma cópia dos painéis de \"{0}\""), _cfg.Current.Label), true);
+                f.Check = delegate (string n) { return _cfg.CheckName(n, null); };
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+                Profile p;
+                try { p = _cfg.CreateProfile(f.Value, useGame != null && useGame.Checked ? game : "", copy.Checked ? _cfg.Current : null); }
+                catch (Exception ex) { _game.Text = L.T("Error: ", "Erro: ") + ex.Message; return; }
+                EditProfile(p);
+                Save();  // the layer re-picks: the new profile may be for the game running now
+            }
+        }
+
+        void EditGames()
+        {
+            var p = _cfg.Current;
+            if (p.IsDefault) return;
+            using (var f = new PromptForm(string.Format(L.T("Games for \"{0}\"", "Jogos de \"{0}\""), p.Label),
+                                          L.T("Executable names, separated by ;  (e.g. iRacingSim64DX11.exe)", "Nomes dos executáveis, separados por ;  (ex.: iRacingSim64DX11.exe)"), p.Match))
+            {
+                if (_gameExe.Length > 0)
+                {
+                    string exe = _gameExe;
+                    f.AddButton(string.Format(L.T("+ Add the connected game ({0})", "+ Adicionar o jogo conectado ({0})"), exe),
+                                delegate (TextBox box) { AddGame(box, exe); });
+                }
+                else
+                {
+                    f.AddNote(L.T("No VR game is connected right now. Pick the game below, or type its executable name.",
+                                  "Nenhum jogo VR conectado agora. Escolha o jogo abaixo, ou digite o nome do executável."));
+                }
+                RoundButton pick = null;
+                pick = f.AddButton(L.T("+ Pick a game or open program  ▾", "+ Escolher um jogo ou programa aberto  ▾"),
+                                   delegate (TextBox box) { ShowGamePicker(pick, box); });
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+                var parts = new List<string>();
+                foreach (string part in f.Value.Split(';', ','))
+                    if (part.Trim().Length > 0) parts.Add(part.Trim().Trim('"'));
+                p.Match = string.Join(";", parts.ToArray());
+                Save();
+                UpdateProfileInfo();
+            }
+        }
+
+        static void AddGame(TextBox box, string exe)
+        {
+            if (new Profile { Match = box.Text }.MatchesGame(exe)) return;
+            box.Text = box.Text.Trim().TrimEnd(';').Trim();
+            box.Text += (box.Text.Length > 0 ? "; " : "") + exe;
+        }
+
+        // Games seen with the layer before, then the programs with a window open right now.
+        void ShowGamePicker(Control anchor, TextBox box)
+        {
+            var menu = new ContextMenuStrip();
+            if (_cfg.KnownGames.Count > 0)
+            {
+                menu.Items.Add(new ToolStripLabel(L.T("Games seen with the layer", "Jogos já vistos com a camada")) { ForeColor = Theme.Muted });
+                foreach (string g in _cfg.KnownGames)
+                {
+                    string exe = g;
+                    menu.Items.Add(exe, null, delegate { AddGame(box, exe); });
+                }
+                menu.Items.Add(new ToolStripSeparator());
+            }
+            menu.Items.Add(new ToolStripLabel(L.T("Programs open now", "Programas abertos agora")) { ForeColor = Theme.Muted });
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "XRWindowPanelsControl.exe", "?" };
+            foreach (string g in _cfg.KnownGames) seen.Add(g);
+            var open = new List<string>();
+            foreach (var w in Windows.List())
+                if (seen.Add(w.Process)) open.Add(w.Process);
+            open.Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (string g in open)
+            {
+                string exe = g;
+                menu.Items.Add(exe, null, delegate { AddGame(box, exe); });
+            }
+            menu.Closed += delegate { anchor.BeginInvoke((MethodInvoker)menu.Dispose); };
+            menu.Show(anchor, new Point(0, anchor.Height));
+        }
+
+        void RenameProfile()
+        {
+            var p = _cfg.Current;
+            if (p.IsDefault) return;
+            using (var f = new PromptForm(L.T("Rename profile", "Renomear perfil"), L.T("New name", "Novo nome"), p.Name))
+            {
+                f.Check = delegate (string n) { return string.Equals(n, p.Name, StringComparison.Ordinal) ? null : _cfg.CheckName(n, p); };
+                if (f.ShowDialog(this) != DialogResult.OK || f.Value == p.Name) return;
+                if (_saveDirty) { _saveDirty = false; SaveNow(); }
+                try { _cfg.RenameProfile(p, f.Value); }
+                catch (Exception ex) { _game.Text = L.T("Error: ", "Erro: ") + ex.Message; return; }
+                Save();
+                RefreshProfiles();
+            }
+        }
+
+        void DeleteProfile()
+        {
+            var p = _cfg.Current;
+            if (p.IsDefault) return;
+            if (MessageBox.Show(this, string.Format(L.T("Delete the profile \"{0}\" and its {1} panel(s)?", "Excluir o perfil \"{0}\" e seus {1} painel(is)?"), p.Name, p.Panels.Count),
+                                "XR Window Panels", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            if (_saveDirty) { _saveDirty = false; SaveNow(); }
+            try { _cfg.DeleteProfile(p); }
+            catch (Exception ex) { _game.Text = L.T("Error: ", "Erro: ") + ex.Message; return; }
+            EditProfile(_cfg.ProfileFor(_gameExe));
+            Save();
+        }
+
+        // Shortcut: pin the next profile (Default, then the others by name), e.g. GT3 -> Formula.
+        void CycleProfile()
+        {
+            var list = new List<Profile>(_cfg.All);
+            if (list.Count < 2) return;
+            Profile active = _gameProfile != null ? (_cfg.Find(_gameProfile) ?? _cfg.Default) : _cfg.ProfileFor(_gameExe);
+            var next = list[(list.IndexOf(active) + 1) % list.Count];
+            _cfg.Pinned = next.IsDefault ? "*" : next.Name;
+            EditProfile(next);
+            Save();
+        }
+
         public void RestoreFromTray()
         {
             Show();
@@ -678,23 +1081,33 @@ namespace XRWindowPanels
             {
                 using (var p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, side.Width - 1, 0, side.Width - 1, side.Height);
             };
-            var cap = AddLabel(side, L.T("PANELS", "PAINÉIS"), 12, 14, 170);
+            var capProfile = AddLabel(side, L.T("PROFILE", "PERFIL"), 12, 14, 170);
+            capProfile.ForeColor = Theme.Muted;
+            capProfile.Font = new Font(Font.FontFamily, 7.5f, FontStyle.Bold);
+            _profiles = Add(side, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 10, 33, 142, 24);
+            _profiles.SelectionChangeCommitted += delegate { var p = _profiles.SelectedItem as Profile; if (p != null) EditProfile(p); };
+            tips.SetToolTip(_profiles, L.T("Profile being edited. Each profile is its own set of panels.", "Perfil em edição. Cada perfil tem seus próprios painéis."));
+            var profileMenu = Add(side, new RoundButton { IconGlyph = "\uE712" }, 156, 31, 30, 28);
+            tips.SetToolTip(profileMenu, L.T("New, rename, delete, games...", "Novo, renomear, excluir, jogos..."));
+            profileMenu.Click += delegate { ShowProfileMenu(profileMenu); };
+            _profileInfo = Add(side, new Label { Font = new Font("Segoe UI", 8.25f), ForeColor = Theme.Muted, AutoEllipsis = true }, 12, 62, 176, 34);
+            var cap = AddLabel(side, L.T("PANELS", "PAINÉIS"), 12, 104, 170);
             cap.ForeColor = Theme.Muted;
             cap.Font = new Font(Font.FontFamily, 7.5f, FontStyle.Bold);
-            _list = Add(side, new PanelList { BackColor = Theme.Side, Describe = DescribePanel }, 8, 34, 179, 388);
+            _list = Add(side, new PanelList { BackColor = Theme.Side, Describe = DescribePanel }, 8, 124, 179, 328);
             _list.SelectedIndexChanged += delegate
             {
                 if (_loading) return;
                 ShowPanel();
                 HighlightSelected();
             };
-            var addBtn = Add(side, new RoundButton { Text = L.T("+ Add", "+ Adicionar"), Style = ButtonStyle.Accent }, 12, 430, 84, 30);
+            var addBtn = Add(side, new RoundButton { Text = L.T("+ Add", "+ Adicionar"), Style = ButtonStyle.Accent }, 12, 460, 84, 30);
             addBtn.Click += delegate { AddPanel(); };
-            var delBtn = Add(side, new RoundButton { Text = L.T("Remove", "Remover") }, 100, 430, 84, 30);
+            var delBtn = Add(side, new RoundButton { Text = L.T("Remove", "Remover") }, 100, 460, 84, 30);
             delBtn.Click += delegate { RemovePanel(); };
-            var keysBtn = Add(side, new RoundButton { Text = L.T("⌨  Shortcuts...", "⌨  Atalhos...") }, 12, 466, 172, 30);
+            var keysBtn = Add(side, new RoundButton { Text = L.T("⌨  Shortcuts...", "⌨  Atalhos...") }, 12, 496, 172, 30);
             keysBtn.Click += delegate { OpenBindings(); };
-            var coffee = Add(side, new RoundButton { Text = "☕  Buy me a coffee", Style = ButtonStyle.Coffee }, 12, 502, 172, 30);
+            var coffee = Add(side, new RoundButton { Text = "☕  Buy me a coffee", Style = ButtonStyle.Coffee }, 12, 532, 172, 30);
             tips.SetToolTip(coffee, L.T("Support the project (opens buymeacoffee.com)", "Apoie o projeto (abre buymeacoffee.com)"));
             coffee.Click += delegate
             {
@@ -861,7 +1274,7 @@ namespace XRWindowPanels
             var row = new PanelRow { Name = p.DisplayName, Dot = DotKind.Idle };
             if (!p.Enabled) { row.Dot = DotKind.Off; row.Detail = L.T("disabled", "desativado"); return row; }
             int state, w, h, fps;
-            if (_connected && _link.PanelStatus(p.Section, out state, out w, out h, out fps))
+            if (LiveEditing && _link.PanelStatus(p.Section, out state, out w, out h, out fps))
             {
                 switch (state)
                 {
@@ -888,6 +1301,7 @@ namespace XRWindowPanels
             int state, w, h, fps;
             if (!p.Enabled) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Disabled", "Desativado"); }
             else if (!_connected) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Waiting for the game", "Aguardando o jogo"); }
+            else if (!LiveEditing) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Profile not in use in the game", "Perfil fora de uso no jogo"); }
             else if (!_link.PanelStatus(p.Section, out state, out w, out h, out fps)) { _chip.Kind = ChipKind.Wait; _chip.Text = L.T("Starting…", "Iniciando…"); }
             else if (state == 3) { _chip.Kind = ChipKind.Ok; _chip.Text = string.Format(L.T("● In VR · {0}×{1} · {2}/s", "● No VR · {0}×{1} · {2}/s"), w, h, fps); }
             else if (state == 4) { _chip.Kind = ChipKind.Off; _chip.Text = L.T("Hidden (Ctrl+F12)", "Escondido (Ctrl+F12)"); }
@@ -1095,14 +1509,37 @@ namespace XRWindowPanels
                 ? L.T("● Connected · ", "● Conectado · ") + app
                 : L.T("○ No VR game running the layer - changes are saved", "○ Nenhum jogo VR com a camada ativa - as alterações ficam salvas");
             _game.ForeColor = _connected ? Theme.Ok : Theme.Muted;
+
+            // Which profile the game uses. A layer older than 0.8 only knows config.ini.
+            string gp = null;
+            bool pinned = false;
+            if (_connected && !_link.ActiveProfile(out gp, out pinned)) gp = "";
+            _gameExe = _connected ? app : "";
+            if (_gameExe.Length > 0 && !_cfg.KnownGames.Exists(delegate (string g) { return string.Equals(g, _gameExe, StringComparison.OrdinalIgnoreCase); }))
+            {
+                _cfg.KnownGames.Add(_gameExe);  // offered later in "Games for this profile"
+                Save();
+            }
+            _gamePinned = pinned;
+            if (gp != _gameProfile)
+            {
+                _gameProfile = gp;
+                if (gp != null)
+                {
+                    var p = _cfg.Find(gp);
+                    if (p == null) { ReloadFromDisk(); p = _cfg.Find(gp) ?? _cfg.Default; }  // made outside the app
+                    if (p != _cfg.Current) EditProfile(p);  // edit what is on screen in VR
+                }
+            }
+            UpdateProfileInfo();
             UpdateHeader(Current);
 
             // Repaint the sidebar only when some panel's status changed (avoids flicker).
-            var sb = new StringBuilder(_connected ? "1" : "0");
+            var sb = new StringBuilder(LiveEditing ? "1" : "0");
             foreach (var p in _cfg.Panels)
             {
                 int state, w, h, fps;
-                if (_connected && _link.PanelStatus(p.Section, out state, out w, out h, out fps))
+                if (LiveEditing && _link.PanelStatus(p.Section, out state, out w, out h, out fps))
                     sb.Append('|').Append(state).Append(',').Append(w).Append('x').Append(h);
                 else sb.Append("|-");
             }
@@ -1119,6 +1556,94 @@ namespace XRWindowPanels
             if (_poller != null) _poller.Dispose();
             if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
             base.OnFormClosed(e);
+        }
+    }
+
+    // Small dialog: one text field, optional check boxes / helper buttons, inline validation.
+    class PromptForm : Form
+    {
+        readonly RoundField _field;
+        readonly Label _error;
+        readonly RoundButton _ok, _cancel;
+        int _y;
+        public Func<string, string> Check;  // returns an error message, or null when fine
+        public string Value { get { return _field.Box.Text.Trim(); } }
+
+        public PromptForm(string title, string label, string value)
+        {
+            Text = title;
+            Font = new Font("Segoe UI", 9f);
+            AutoScaleMode = AutoScaleMode.Font;
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Fg;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new Size(440, 100);
+            var l = new Label { Text = label, AutoSize = false, ForeColor = Theme.Muted };
+            l.SetBounds(16, 14, 408, 18);
+            Controls.Add(l);
+            _field = new RoundField();
+            _field.SetBounds(16, 36, 408, 28);
+            _field.Box.Text = value;
+            Controls.Add(_field);
+            _y = 72;
+            _error = new Label { AutoSize = false, ForeColor = Color.FromArgb(196, 43, 28), Visible = false };
+            Controls.Add(_error);
+            _ok = new RoundButton { Text = "OK", Style = ButtonStyle.Accent };
+            _cancel = new RoundButton { Text = L.T("Cancel", "Cancelar"), DialogResult = DialogResult.Cancel };
+            Controls.Add(_ok);
+            Controls.Add(_cancel);
+            AcceptButton = _ok;
+            CancelButton = _cancel;
+            _ok.Click += delegate
+            {
+                string err = Check != null ? Check(Value) : null;
+                if (err != null) { _error.Text = err; _error.Visible = true; _field.Box.Focus(); return; }
+                DialogResult = DialogResult.OK;
+            };
+            _field.Box.TextChanged += delegate { _error.Visible = false; };
+            Shown += delegate { _field.Box.Focus(); _field.Box.SelectAll(); };
+            Relayout();
+        }
+
+        public CheckBox AddCheck(string text, bool on)
+        {
+            var c = new Toggle { Text = text, Checked = on };
+            c.SetBounds(16, _y, 408, 24);
+            Controls.Add(c);
+            _y += 28;
+            Relayout();
+            return c;
+        }
+
+        public RoundButton AddButton(string text, Action<TextBox> click)
+        {
+            var b = new RoundButton { Text = text };
+            b.SetBounds(16, _y, 408, 28);
+            b.Click += delegate { click(_field.Box); _field.Box.Focus(); };
+            Controls.Add(b);
+            _y += 34;
+            Relayout();
+            return b;
+        }
+
+        public void AddNote(string text)
+        {
+            var l = new Label { Text = text, AutoSize = false, ForeColor = Theme.Muted };
+            l.SetBounds(16, _y, 408, 34);
+            Controls.Add(l);
+            _y += 38;
+            Relayout();
+        }
+
+        void Relayout()
+        {
+            _error.SetBounds(16, _y, 408, 18);
+            _ok.SetBounds(440 - 16 - 96 - 8 - 96, _y + 24, 96, 30);
+            _cancel.SetBounds(440 - 16 - 96, _y + 24, 96, 30);
+            ClientSize = new Size(440, _y + 24 + 30 + 14);
         }
     }
 
