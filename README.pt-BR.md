@@ -4,7 +4,7 @@
 
 <h1 align="center">XR Window Panels</h1>
 
-Camada (API layer) OpenXR que mostra janelas do Windows como painéis dentro de apps e jogos VR em Direct3D 11 (iRacing, ACC, LMU, AMS2, DesktopXR...). Feita para levar overlays de telemetria e coaching para dentro do VR, como as linhas de acelerador e freio de uma volta de referência.
+Camada (API layer) OpenXR que mostra janelas do Windows como painéis dentro de apps e jogos VR em Direct3D 11 e Direct3D 12 (iRacing, ACC, LMU, AMS2, Assetto Corsa EVO, DesktopXR...). Feita para levar overlays de telemetria e coaching para dentro do VR, como as linhas de acelerador e freio de uma volta de referência.
 
 > 🇺🇸 [English version](README.md)
 
@@ -106,6 +106,7 @@ O objetivo é que a camada quase não custe nada para o jogo:
 - **Captura separada do jogo**: usa um dispositivo gráfico próprio (com prioridade de GPU reduzida) e passa a imagem por uma textura compartilhada. Nada espera: se o recurso estiver ocupado, tenta de novo no frame seguinte.
 - **Trabalho só quando muda**: a GPU só trabalha quando a janela muda, e no máximo nas atualizações/s configuradas (30 por padrão). Nos outros frames, o custo é só repetir o painel.
 - **Estado do jogo intocado**: o estado do Direct3D do jogo é salvo e restaurado só nos frames em que há algo para desenhar.
+- **Jogos em Direct3D 12**: os painéis são desenhados com um dispositivo Direct3D 11 próprio da camada e copiados para a imagem do VR na fila de GPU do jogo. As duas partes ficam em ordem por fences de GPU, então a thread de renderização do jogo nunca espera.
 
 ## Log
 
@@ -132,7 +133,7 @@ capture_test "Google Chrome" saida.bmp
 
 ## Limitações
 
-- Funciona só com jogos em Direct3D 11.
+- Funciona só com jogos em Direct3D 11 e Direct3D 12 (não Vulkan nem OpenGL). O log diz qual API o jogo usa.
 - Não dá para interagir com o painel usando os controles de VR.
 
 ## Apoie

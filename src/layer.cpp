@@ -1,8 +1,8 @@
-// OpenXR implicit API layer: shows desktop windows as quad layers in D3D11 OpenXR apps.
+// OpenXR implicit API layer: shows desktop windows as quad layers in D3D11 and D3D12 OpenXR apps.
 //
 // Flow:
-//   xrCreateSession  -> if the app uses D3D11, remember its device, create spaces, start the
-//                       config worker thread
+//   xrCreateSession  -> if the app uses D3D11, remember its device (D3D12: create our own D3D11
+//                       device, see d3d12bridge.h), create spaces, start the config worker thread
 //   xrEndFrame       -> (render thread, kept as cheap as possible) adopt new config, handle
 //                       hotkeys/recenter, copy new window frames into our swapchains only when
 //                       content changed, append XrCompositionLayerQuad layers
@@ -12,9 +12,11 @@
 
 #include <windows.h>
 #include <d3d11_1.h>
+#include <d3d12.h>
 #include <wrl/client.h>
 
 #define XR_USE_GRAPHICS_API_D3D11
+#define XR_USE_GRAPHICS_API_D3D12
 #define XR_USE_PLATFORM_WIN32
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
@@ -35,6 +37,7 @@
 #include "blitter.h"
 #include "capture.h"
 #include "config.h"
+#include "d3d12bridge.h"
 #include "log.h"
 #include "shared.h"
 
@@ -268,6 +271,10 @@ struct Panel {
   XrSwapchain swapchain = XR_NULL_HANDLE;
   UINT scWidth = 0, scHeight = 0;
   std::vector<ComPtr<ID3D11RenderTargetView>> rtvs;
+  // D3D12 games: swapchain images are D3D12 resources; we draw into target12 and the bridge copies.
+  D3D12Bridge* bridge = nullptr;
+  std::vector<ID3D12Resource*> images12;
+  D3D12Bridge::Target target12;
   ComPtr<ID3D11ShaderResourceView> srv;
   uint64_t srvGeneration = ~0ull;
   bool hasContent = false;      // swapchain holds a released image
@@ -283,7 +290,8 @@ struct SessionState {
   XrSession handle = XR_NULL_HANDLE;
   ComPtr<ID3D11Device1> device;
   ComPtr<ID3D11DeviceContext1> ctx;
-  ComPtr<ID3DDeviceContextState> ourState;
+  ComPtr<ID3DDeviceContextState> ourState;  // D3D11 games only: we draw with the game's device
+  std::unique_ptr<D3D12Bridge> d3d12;       // D3D12 games: our own D3D11 device + copy on the game's queue
   Blitter blitter;
 
   XrSpace localSpace = XR_NULL_HANDLE;
@@ -313,6 +321,8 @@ static auto& g_sessions = *new std::unordered_map<XrSession, std::unique_ptr<Ses
 // Swapchains
 
 static void DestroySwapchain(Panel& p) {
+  if (p.bridge) p.bridge->ReleaseTarget(p.target12);  // waits until the GPU is done copying from/to it
+  p.images12.clear();
   p.rtvs.clear();
   p.srv.Reset();
   p.srvGeneration = ~0ull;
@@ -322,12 +332,23 @@ static void DestroySwapchain(Panel& p) {
   p.hasContent = false;
 }
 
+static DXGI_FORMAT TypelessOf(DXGI_FORMAT f) {
+  switch (f) {
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    default: return f;
+  }
+}
+
 static bool EnsureSwapchain(SessionState& s, Panel& p, UINT w, UINT h) {
   if (p.swapchain != XR_NULL_HANDLE && p.scWidth == w && p.scHeight == h) return true;
   DestroySwapchain(p);
 
   XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
   ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+  if (s.d3d12) ci.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;  // filled by a copy
   ci.format = s.format;
   ci.sampleCount = 1;
   ci.width = w;
@@ -336,6 +357,10 @@ static bool EnsureSwapchain(SessionState& s, Panel& p, UINT w, UINT h) {
   ci.arraySize = 1;
   ci.mipCount = 1;
   XrResult r = g_next.CreateSwapchain(s.handle, &ci, &p.swapchain);
+  if (XR_FAILED(r) && (ci.usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT)) {
+    ci.usageFlags &= ~XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;  // some runtimes refuse the flag; D3D12 copies work anyway
+    r = g_next.CreateSwapchain(s.handle, &ci, &p.swapchain);
+  }
   if (XR_FAILED(r)) {
     Log("xrCreateSwapchain failed: %d", r);
     p.swapchain = XR_NULL_HANDLE;
@@ -344,6 +369,23 @@ static bool EnsureSwapchain(SessionState& s, Panel& p, UINT w, UINT h) {
 
   uint32_t count = 0;
   g_next.EnumerateSwapchainImages(p.swapchain, 0, &count, nullptr);
+  if (s.d3d12) {
+    std::vector<XrSwapchainImageD3D12KHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
+    g_next.EnumerateSwapchainImages(p.swapchain, count, &count,
+                                    reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
+    for (auto& img : images) p.images12.push_back(img.texture);
+    const DXGI_FORMAT fmt = (DXGI_FORMAT)s.format;
+    p.bridge = s.d3d12.get();
+    if (!s.d3d12->CreateTarget(p.target12, w, h, fmt, fmt) &&
+        !s.d3d12->CreateTarget(p.target12, w, h, TypelessOf(fmt), fmt)) {
+      DestroySwapchain(p);
+      return false;
+    }
+    p.scWidth = w;
+    p.scHeight = h;
+    Log("Swapchain %ux%u for [%s] (D3D12)", w, h, Narrow(p.cfg.section).c_str());
+    return true;
+  }
   std::vector<XrSwapchainImageD3D11KHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
   g_next.EnumerateSwapchainImages(p.swapchain, count, &count,
                                   reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
@@ -375,6 +417,7 @@ static bool RenderPanel(SessionState& s, Panel& p) {
     if (FAILED(s.device->CreateShaderResourceView(cap.Texture(), nullptr, &p.srv))) return false;
     p.srvGeneration = cap.Generation();
   }
+  if (s.d3d12 && !s.d3d12->CanSubmit()) return false;  // GPU still busy with earlier copies: next frame
   if (!cap.BeginRead()) return false;  // capture side busy: try again next frame
 
   bool drawn = false;
@@ -383,7 +426,8 @@ static bool RenderPanel(SessionState& s, Panel& p) {
   if (XR_SUCCEEDED(g_next.AcquireSwapchainImage(p.swapchain, &ai, &index))) {
     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
     wi.timeout = XR_INFINITE_DURATION;
-    if (XR_SUCCEEDED(g_next.WaitSwapchainImage(p.swapchain, &wi)) && index < p.rtvs.size()) {
+    const size_t imageCount = s.d3d12 ? p.images12.size() : p.rtvs.size();
+    if (XR_SUCCEEDED(g_next.WaitSwapchainImage(p.swapchain, &wi)) && index < imageCount) {
       BlitParams bp;
       bp.opacity = p.cfg.opacity;
       bp.useSourceAlpha = p.cfg.useWindowAlpha;
@@ -392,8 +436,14 @@ static bool RenderPanel(SessionState& s, Panel& p) {
       bp.keyTolerance = p.cfg.keyTolerance;
       bp.srgbTarget = s.srgbFormat;
       if (p.highlightUntil != 0) bp.borderPx = std::max(4u, std::min(p.scWidth, p.scHeight) / 60);
-      s.blitter.Draw(s.ctx.Get(), p.srv.Get(), p.rtvs[index].Get(), p.scWidth, p.scHeight, bp);
-      drawn = true;
+      if (s.d3d12) {
+        s.d3d12->BeginDraw(p.target12);
+        s.blitter.Draw(s.ctx.Get(), p.srv.Get(), p.target12.rtv.Get(), p.scWidth, p.scHeight, bp);
+        drawn = s.d3d12->Submit(p.target12, p.images12[index]);
+      } else {
+        s.blitter.Draw(s.ctx.Get(), p.srv.Get(), p.rtvs[index].Get(), p.scWidth, p.scHeight, bp);
+        drawn = true;
+      }
     }
     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
     g_next.ReleaseSwapchainImage(p.swapchain, &ri);
@@ -591,9 +641,10 @@ static void UpdateSession(SessionState& s, XrTime displayTime) {
   }
   if (!anyRender) return;  // nothing changed: no D3D work this frame
 
-  // Work in our own clean D3D11 state and give the game its state back afterwards.
+  // D3D11 games: work in our own clean D3D11 state and give the game its state back afterwards.
+  // (D3D12 games: the D3D11 device is ours alone.)
   ComPtr<ID3DDeviceContextState> previous;
-  s.ctx->SwapDeviceContextState(s.ourState.Get(), &previous);
+  if (s.ourState) s.ctx->SwapDeviceContextState(s.ourState.Get(), &previous);
   for (auto& pp : s.panels) {
     Panel& p = *pp;
     if (!p.renderPending) continue;
@@ -602,7 +653,7 @@ static void UpdateSession(SessionState& s, XrTime displayTime) {
       p.needsRedraw = false;
     }
   }
-  s.ctx->SwapDeviceContextState(previous.Get(), nullptr);
+  if (s.ourState) s.ctx->SwapDeviceContextState(previous.Get(), nullptr);
 }
 
 static void AppendLayers(SessionState& s) {
@@ -629,6 +680,7 @@ static void AppendLayers(SessionState& s) {
 static void DestroySessionState(SessionState& s) {
   for (auto& p : s.panels) DestroySwapchain(*p);
   s.panels.clear();
+  if (s.d3d12) s.d3d12->WaitIdle();
   if (s.localSpace != XR_NULL_HANDLE) g_next.DestroySpace(s.localSpace);
   if (s.viewSpace != XR_NULL_HANDLE) g_next.DestroySpace(s.viewSpace);
   if (s.stageSpace != XR_NULL_HANDLE) g_next.DestroySpace(s.stageSpace);
@@ -636,12 +688,15 @@ static void DestroySessionState(SessionState& s) {
   s.localSpace = s.viewSpace = XR_NULL_HANDLE;
 }
 
+static bool InitSessionCommon(SessionState& s);
+
 static bool InitSessionState(SessionState& s, ID3D11Device* device) {
   if (FAILED(device->QueryInterface(IID_PPV_ARGS(&s.device)))) {
     Log("ID3D11Device1 not available");
     return false;
   }
   s.device->GetImmediateContext1(&s.ctx);
+  if (s.d3d12) return InitSessionCommon(s);  // our own device: no game state to protect
   D3D_FEATURE_LEVEL fl = s.device->GetFeatureLevel();
   UINT flags = (s.device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)
                    ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
@@ -652,6 +707,10 @@ static bool InitSessionState(SessionState& s, ID3D11Device* device) {
     Log("CreateDeviceContextState failed: 0x%08X", (unsigned)hr);
     return false;
   }
+  return InitSessionCommon(s);
+}
+
+static bool InitSessionCommon(SessionState& s) {
   if (!s.blitter.Init(s.device.Get())) return false;
 
   XrReferenceSpaceCreateInfo rs{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
@@ -697,21 +756,31 @@ static XrResult XRAPI_CALL Hook_xrCreateSession(XrInstance instance, const XrSes
   if (XR_FAILED(r)) return r;
 
   const XrGraphicsBindingD3D11KHR* d3d11 = nullptr;
+  const XrGraphicsBindingD3D12KHR* d3d12 = nullptr;
+  const char* other = nullptr;
   for (auto p = reinterpret_cast<const XrBaseInStructure*>(info->next); p; p = p->next) {
-    if (p->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR) {
-      d3d11 = reinterpret_cast<const XrGraphicsBindingD3D11KHR*>(p);
-    }
+    if (p->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR) d3d11 = reinterpret_cast<const XrGraphicsBindingD3D11KHR*>(p);
+    else if (p->type == XR_TYPE_GRAPHICS_BINDING_D3D12_KHR) d3d12 = reinterpret_cast<const XrGraphicsBindingD3D12KHR*>(p);
+    else if (p->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) other = "Vulkan";
+    else if (p->type == XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR) other = "OpenGL";
   }
-  if (!d3d11) {
-    Log("Session is not D3D11 - layer inactive for this session");
+  if (!d3d11 && !d3d12) {
+    Log("Session uses %s - only D3D11 and D3D12 are supported, layer inactive for this session",
+        other ? other : "an unknown graphics API");
     return r;
   }
 
   try {
     auto state = std::make_unique<SessionState>();
     state->handle = *session;
-    if (InitSessionState(*state, d3d11->device)) {
-      Log("D3D11 session ready");
+    ID3D11Device* device = d3d11 ? d3d11->device : nullptr;
+    if (d3d12) {
+      state->d3d12 = std::make_unique<D3D12Bridge>();
+      if (state->d3d12->Init(d3d12->device, d3d12->queue)) device = state->d3d12->Device11();
+      else state->d3d12.reset();
+    }
+    if (device && InitSessionState(*state, device)) {
+      Log(d3d12 ? "D3D12 session ready" : "D3D11 session ready");
       OpenShared();
       g_configWorker.Start();
       std::lock_guard lock(g_sessionsMutex);

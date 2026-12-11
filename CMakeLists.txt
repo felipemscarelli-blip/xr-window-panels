@@ -23,13 +23,14 @@ FetchContent_MakeAvailable(openxr)
 add_library(wp_core STATIC
   src/capture.cpp
   src/blitter.cpp
+  src/d3d12bridge.cpp
   src/config.cpp
   src/log.cpp)
 target_include_directories(wp_core PUBLIC src)
 target_compile_definitions(wp_core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
                                   XRWP_VERSION="${PROJECT_VERSION}")
 target_compile_options(wp_core PUBLIC /EHsc /bigobj /permissive- /utf-8 /W3)
-target_link_libraries(wp_core PUBLIC d3d11 dxgi d3dcompiler dwmapi windowsapp shell32 ole32)
+target_link_libraries(wp_core PUBLIC d3d11 d3d12 dxgi d3dcompiler dwmapi windowsapp shell32 ole32)
 
 # The OpenXR API layer
 add_library(XRWindowPanels SHARED src/layer.cpp)

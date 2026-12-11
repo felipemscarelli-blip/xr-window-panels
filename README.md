@@ -4,7 +4,7 @@
 
 <h1 align="center">XR Window Panels</h1>
 
-An OpenXR API layer that shows desktop windows as floating panels inside Direct3D 11 VR apps and games (iRacing, ACC, LMU, AMS2, DesktopXR...). It was made to bring telemetry and coaching overlays into VR, such as the throttle and brake traces of a reference lap.
+An OpenXR API layer that shows desktop windows as floating panels inside Direct3D 11 and Direct3D 12 VR apps and games (iRacing, ACC, LMU, AMS2, Assetto Corsa EVO, DesktopXR...). It was made to bring telemetry and coaching overlays into VR, such as the throttle and brake traces of a reference lap.
 
 > 🇧🇷 [Versão em português](README.pt-BR.md)
 
@@ -106,6 +106,7 @@ The goal is for the layer to cost the game almost nothing:
 - **Capture separate from the game**: it uses its own graphics device (with lowered GPU priority) and hands the image over through a shared texture. Nothing waits: if the resource is busy, it tries again next frame.
 - **Work only on change**: the GPU only works when the window changes, and at most at the configured updates/s (30 by default). On other frames, the only cost is resubmitting the panel.
 - **Game state untouched**: the game's Direct3D state is saved and restored only on frames that have something to draw.
+- **Direct3D 12 games**: the panels are drawn with the layer's own Direct3D 11 device and copied into the VR image on the game's GPU queue. The two sides are kept in order by GPU fences, so the game's render thread never waits.
 
 ## Log
 
@@ -132,7 +133,7 @@ capture_test "Google Chrome" output.bmp
 
 ## Limitations
 
-- Direct3D 11 games only.
+- Direct3D 11 and Direct3D 12 games only (not Vulkan or OpenGL). The log says which API a game uses.
 - You can't interact with the panels using VR controllers.
 
 ## Support

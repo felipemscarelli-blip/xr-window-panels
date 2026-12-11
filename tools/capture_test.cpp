@@ -2,12 +2,14 @@
 //
 //   capture_test --list                      list capturable windows
 //   capture_test "<title part>" [out.bmp] [--chroma #RRGGBB] [--alpha]   (--alpha keeps window transparency)
+//   capture_test "<title part>" out.bmp --d3d12   same, through the D3D12 path used for D3D12 games
 //
 // Uses a separate "consumer" D3D11 device (like the game's), so it exercises the
 // shared-texture handoff and the blit shader, then writes the result to a BMP.
 
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d12.h>
 #include <wrl/client.h>
 
 #include <cstdio>
@@ -17,6 +19,7 @@
 #include "blitter.h"
 #include "capture.h"
 #include "config.h"
+#include "d3d12bridge.h"
 #include "log.h"
 
 using Microsoft::WRL::ComPtr;
@@ -41,6 +44,130 @@ static bool WriteBmp(const std::wstring& path, const uint8_t* data, UINT pitch, 
   for (UINT y = 0; y < h; ++y) fwrite(data + (size_t)y * pitch, 4, w, f);
   fclose(f);
   return true;
+}
+
+// The layer's D3D12 path: our D3D11 device draws into a shared texture, a D3D12 queue copies it
+// into a D3D12 "swapchain image" (kept in RENDER_TARGET state, as OpenXR does), then we read it back.
+static int RunD3D12(const std::wstring& title, const std::wstring& out, BlitParams bp, int kind, const std::wstring& monitor) {
+  ComPtr<ID3D12Device> dev12;
+  if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev12)))) {
+    printf("FAIL: D3D12CreateDevice\n");
+    return 1;
+  }
+  D3D12_COMMAND_QUEUE_DESC qd{};
+  qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+  ComPtr<ID3D12CommandQueue> queue;
+  dev12->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue));
+  D3D12Bridge bridge;
+  if (!bridge.Init(dev12.Get(), queue.Get())) {
+    printf("FAIL: bridge init\n");
+    return 1;
+  }
+  WindowCapture cap(bridge.Device11(), title, L"", 0, false, kind, monitor);
+  bool got = false;
+  for (int i = 0; i < 100 && !got; ++i) {
+    got = cap.Update();
+    if (!got) Sleep(50);
+  }
+  if (!got) {
+    printf("FAIL: no frame captured for \"%s\"\n", Narrow(title).c_str());
+    return 2;
+  }
+  const UINT w = cap.Width(), h = cap.Height();
+  const DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;  // what runtimes usually offer first
+
+  D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+  D3D12_RESOURCE_DESC rd{};
+  rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  rd.Width = w;
+  rd.Height = h;
+  rd.DepthOrArraySize = 1;
+  rd.MipLevels = 1;
+  rd.Format = fmt;
+  rd.SampleDesc.Count = 1;
+  rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+  ComPtr<ID3D12Resource> image;
+  if (FAILED(dev12->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
+                                            IID_PPV_ARGS(&image)))) {
+    printf("FAIL: D3D12 image\n");
+    return 3;
+  }
+  D3D12Bridge::Target t;
+  if (!bridge.CreateTarget(t, w, h, fmt, fmt) && !bridge.CreateTarget(t, w, h, DXGI_FORMAT_B8G8R8A8_TYPELESS, fmt)) {
+    printf("FAIL: shared target\n");
+    return 3;
+  }
+  Blitter blitter;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  if (!blitter.Init(bridge.Device11()) || FAILED(bridge.Device11()->CreateShaderResourceView(cap.Texture(), nullptr, &srv))) {
+    printf("FAIL: blitter/SRV\n");
+    return 4;
+  }
+  bp.srgbTarget = true;
+  bool ok = false;
+  for (int frame = 0; frame < 3; ++frame) {  // several frames: exercises fence reuse and the target wait
+    if (!bridge.CanSubmit() || !cap.BeginRead()) { Sleep(20); continue; }
+    bridge.BeginDraw(t);
+    blitter.Draw(bridge.Context11(), srv.Get(), t.rtv.Get(), w, h, bp);
+    ok = bridge.Submit(t, image.Get());
+    cap.EndRead();
+  }
+  bridge.WaitIdle();
+  if (!ok) {
+    printf("FAIL: submit\n");
+    return 5;
+  }
+
+  // Read the D3D12 image back.
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+  UINT64 total = 0;
+  dev12->GetCopyableFootprints(&rd, 0, 1, 0, &fp, nullptr, nullptr, &total);
+  D3D12_HEAP_PROPERTIES rh{D3D12_HEAP_TYPE_READBACK};
+  D3D12_RESOURCE_DESC bd{};
+  bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  bd.Width = total;
+  bd.Height = 1;
+  bd.DepthOrArraySize = 1;
+  bd.MipLevels = 1;
+  bd.SampleDesc.Count = 1;
+  bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  ComPtr<ID3D12Resource> readback;
+  ComPtr<ID3D12CommandAllocator> alloc;
+  ComPtr<ID3D12GraphicsCommandList> list;
+  dev12->CreateCommittedResource(&rh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback));
+  dev12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc));
+  dev12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&list));
+  D3D12_RESOURCE_BARRIER b{};
+  b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+  b.Transition.pResource = image.Get();
+  b.Transition.Subresource = 0;
+  b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+  list->ResourceBarrier(1, &b);
+  D3D12_TEXTURE_COPY_LOCATION src{image.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+  src.SubresourceIndex = 0;
+  D3D12_TEXTURE_COPY_LOCATION dst{readback.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+  dst.PlacedFootprint = fp;
+  list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+  list->Close();
+  ID3D12CommandList* lists[] = {list.Get()};
+  queue->ExecuteCommandLists(1, lists);
+  ComPtr<ID3D12Fence> fence;
+  dev12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+  queue->Signal(fence.Get(), 1);
+  HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  fence->SetEventOnCompletion(1, ev);
+  WaitForSingleObject(ev, 2000);
+  CloseHandle(ev);
+  void* data = nullptr;
+  if (FAILED(readback->Map(0, nullptr, &data))) {
+    printf("FAIL: map\n");
+    return 6;
+  }
+  bool written = WriteBmp(out, (const uint8_t*)data + fp.Offset, fp.Footprint.RowPitch, w, h);
+  readback->Unmap(0, nullptr);
+  printf("%s: %ux%u via D3D12 -> %s\n", written ? "OK" : "FAIL writing file", w, h, Narrow(out).c_str());
+  return written ? 0 : 7;
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -127,7 +254,7 @@ int wmain(int argc, wchar_t** argv) {
       printf("  %-60s %ldx%ld%s\n", Narrow(w.title).c_str(), r.right - r.left, r.bottom - r.top,
              IsIconic(w.hwnd) ? "  [minimized]" : (IsOverlayWindow(w.hwnd) ? "  [overlay]" : ""));
     }
-    if (argc < 2) printf("\nUsage: capture_test \"<title part>\" [out.bmp] [--chroma #RRGGBB] [--kind overlay|window] [--monitor \\\\.\\DISPLAY1] [--alpha]\n");
+    if (argc < 2) printf("\nUsage: capture_test \"<title part>\" [out.bmp] [--chroma #RRGGBB] [--kind overlay|window] [--monitor \\\\.\\DISPLAY1] [--alpha] [--d3d12]\n");
     return 0;
   }
 
@@ -136,6 +263,7 @@ int wmain(int argc, wchar_t** argv) {
   BlitParams bp;
   int kind = kAnyWindow;
   std::wstring monitor;
+  bool useD3D12 = false;
   for (int i = 2; i < argc; ++i) {
     std::wstring a = argv[i];
     if (a == L"--chroma" && i + 1 < argc) {
@@ -150,6 +278,8 @@ int wmain(int argc, wchar_t** argv) {
     } else if (a == L"--kind" && i + 1 < argc) {
       std::wstring k = argv[++i];
       kind = k == L"overlay" ? kOverlayWindow : (k == L"window" ? kNormalWindow : kAnyWindow);
+    } else if (a == L"--d3d12") {
+      useD3D12 = true;
     } else if (a == L"--alpha") {
       bp.useSourceAlpha = true;  // keep the window's own transparency, like UseWindowAlpha=1
     } else if (a == L"--border" && i + 1 < argc) {
@@ -158,6 +288,8 @@ int wmain(int argc, wchar_t** argv) {
       out = a;
     }
   }
+
+  if (useD3D12) return RunD3D12(title, out, bp, kind, monitor);
 
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> ctx;
