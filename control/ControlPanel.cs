@@ -788,6 +788,7 @@ namespace XRWindowPanels
         RoundButton _cropBtn;
         Label _cropInfo;
         CropEditor _cropEditor;
+        bool _cropIsNew;  // the panel was made by AddCrop: Cancel removes it again
         PanelData _cropPanel;     // panel being cropped
         string _cropOldMask; int _cropOldFeather, _cropOldL, _cropOldT, _cropOldR, _cropOldB;
         bool _cropOldWheel, _cropOldInvert; float _cropOldPivX, _cropOldPivY; int _cropOldRange, _cropOldDelay;
@@ -1413,37 +1414,44 @@ namespace XRWindowPanels
             _camList.SelectionChangeCommitted += delegate
             {
                 string name = _camList.SelectedItem as string;
-                if (name != null) Edit(delegate (PanelData p) { p.Camera = name; });
+                if (name == null) return;
+                Edit(delegate (PanelData p) { p.Camera = name; UseSharedFormat(p); });
+                if (Current != null) FillFormats(Current);
             };
             _camMode.Add(_camList);
             _camFormat = Add(gWin, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, 364, 71, 180, 24);
             _camFormat.SelectionChangeCommitted += delegate
             {
                 var f = _camFormat.SelectedItem as CamFormat;
-                if (f != null) Edit(delegate (PanelData p) { p.CameraWidth = f.W; p.CameraHeight = f.H; p.CameraFps = f.Fps; });
+                if (f != null) Edit(delegate (PanelData p) { SetCameraFormat(p, f.W, f.H, f.Fps); });
             };
-            tips.SetToolTip(_camFormat, L.T("Wanted image size and rate; the closest the camera offers is used. 1280×720 · 60 fps is light and quick; for a small crop, 3840×2160 gives more detail.",
-                                            "Tamanho e ritmo desejados; a camada usa o mais próximo que a câmera oferece. 1280×720 · 60 fps é leve e rápido; para um recorte pequeno, 3840×2160 dá mais nitidez."));
+            tips.SetToolTip(_camFormat, L.T("Wanted image size and rate; the closest the camera offers is used. 1280×720 · 60 fps is light and quick; for a small crop, 3840×2160 gives more detail. Panels with the same camera share the format.",
+                                            "Tamanho e ritmo desejados; a camada usa o mais próximo que a câmera oferece. 1280×720 · 60 fps é leve e rápido; para um recorte pequeno, 3840×2160 dá mais nitidez. Painéis com a mesma câmera usam o mesmo formato."));
             _camMode.Add(_camFormat);
             _camMode.Add(Muted(gWin, L.T("Crop", "Recorte"), 12, 113, 92));
-            _cropBtn = Add(gWin, new RoundButton { Text = L.T("✂  Draw crop…", "✂  Desenhar recorte…") }, 104, 107, 148, 30);
+            _cropBtn = Add(gWin, new RoundButton { Text = L.T("✂  Draw crop…", "✂  Desenhar recorte…") }, 104, 107, 142, 30);
             tips.SetToolTip(_cropBtn, L.T("Draw the part of the camera picture to show, as a polygon",
                                           "Desenhe, como um polígono, a parte da imagem da câmera que aparece"));
             _cropBtn.Click += delegate { OpenCropEditor(); };
             _camMode.Add(_cropBtn);
-            _cropInfo = Muted(gWin, "", 258, 113, 66);
+            var another = Add(gWin, new RoundButton { Text = "+" }, 250, 107, 30, 30);
+            tips.SetToolTip(another, L.T("Another crop of this camera: a new panel with another part of the same picture (for example the button box), with its own place in VR",
+                                         "Outro recorte desta câmera: um painel novo com outra parte da mesma imagem (por exemplo a button box), com lugar próprio no VR"));
+            another.Click += delegate { AddCrop(); };
+            _camMode.Add(another);
+            _cropInfo = Muted(gWin, "", 286, 113, 66);
             _camMode.Add(_cropInfo);
-            _mirror = Add(gWin, new Toggle { Text = L.T("Mirror", "Espelhar") }, 328, 110, 116, 24);
+            _mirror = Add(gWin, new Toggle { Text = L.T("Mirror", "Espelhar") }, 354, 110, 104, 24);
             _mirror.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.Mirror = _mirror.Checked; }); };
             tips.SetToolTip(_mirror, L.T("Flip left/right", "Inverte esquerda e direita"));
             _camMode.Add(_mirror);
-            _flip = Add(gWin, new Toggle { Text = L.T("Flip", "Virar") }, 448, 110, 96, 24);
+            _flip = Add(gWin, new Toggle { Text = L.T("Flip", "Virar") }, 460, 110, 84, 24);
             _flip.CheckedChanged += delegate { Edit(delegate (PanelData p) { p.Flip = _flip.Checked; }); };
             tips.SetToolTip(_flip, L.T("Flip up/down. Mirror + Flip = camera mounted upside down.",
                                        "Inverte em cima e embaixo. Espelhar + Virar = câmera montada de cabeça para baixo."));
             _camMode.Add(_flip);
             foreach (var c in _camMode) c.Visible = false;
-            _panelControls.AddRange(new Control[] { _camList, _camFormat, _cropBtn, _mirror, _flip });
+            _panelControls.AddRange(new Control[] { _camList, _camFormat, _cropBtn, another, _mirror, _flip });
 
             // ---- Position
             var gPos = Add(this, new Card { Caption = L.T("Position", "Posição") }, mx, 204, mw, 220);
@@ -1732,7 +1740,7 @@ namespace XRWindowPanels
             {
                 var cp = _cropPanel;
                 if (cp == null) return;
-                cp.CameraWidth = 3840; cp.CameraHeight = 2160; cp.CameraFps = 30;
+                SetCameraFormat(cp, 3840, 2160, 30);
                 Commit(cp);
                 FillFormats(cp);
                 _cropEditor.CameraSize = new Size(3840, 2160);
@@ -1800,6 +1808,9 @@ namespace XRWindowPanels
             _cropPictureSeq++;
             Controls.Remove(ed);
             ed.Dispose();
+            bool drop = _cropIsNew && !save;
+            _cropIsNew = false;
+            if (drop && p != null && _cfg.Panels.Remove(p)) { Save(); RefreshPanelList(_cropFrom); return; }
             if (p == Current && p != null) _cropInfo.Text = CropSummary(p);
         }
 
@@ -1817,14 +1828,28 @@ namespace XRWindowPanels
             string app;
             int state = 0, w, h, fps;
             bool viaLayer = false;
-            if (_link.Connected(out app) && _link.PanelStatus(p.Section, out state, out w, out h, out fps))
+            string section = p.Section;
+            bool connected = _link.Connected(out app);
+            bool known = connected && _link.PanelStatus(section, out state, out w, out h, out fps);
+            if (connected && LiveEditing && state < 2)
+            {
+                // A panel just added (or disabled): another panel may already have this camera open.
+                foreach (var o in SameCamera(p))
+                {
+                    int os;
+                    if (!_link.PanelStatus(o.Section, out os, out w, out h, out fps) || os < 2) continue;
+                    section = o.Section; state = os; known = true;
+                    break;
+                }
+            }
+            if (known)
             {
                 if (state == 5) { ed.SetPicture(null, L.T("The camera is in use by another program.", "A câmera está em uso por outro programa.")); return; }
                 if (state == 1) { ed.SetPicture(null, L.T("Camera not found.", "Câmera não encontrada.")); return; }
                 if (state >= 2)
                 {
                     try { File.Delete(file); } catch (Exception) { }
-                    viaLayer = _link.RequestSnapshot(p.Section);
+                    viaLayer = _link.RequestSnapshot(section);
                     if (!viaLayer) { ed.SetPicture(null, L.T("Update the layer (run Install.cmd) to take a picture while the game is running.", "Atualize a camada (rode o Install.cmd) para tirar a foto com o jogo aberto.")); return; }
                 }
             }
@@ -2072,6 +2097,7 @@ namespace XRWindowPanels
                     p.Monitor = ""; p.Window = ""; p.Process = ""; p.WindowKind = ""; p.Url = ""; p.ShowCursor = false;
                     p.UseWindowAlpha = false; p.ChromaKey = false;
                     if (p.Camera.Length == 0) p.Camera = cams.Count > 0 ? cams[0] : L.T("(no camera found)", "(nenhuma câmera encontrada)");
+                    UseSharedFormat(p);
                     if (p.MaxFps < 60) p.MaxFps = 60;  // a camera moves: show every frame
                 });
                 ShowPanel();
@@ -2183,6 +2209,57 @@ namespace XRWindowPanels
             RefreshPanelList(p);
             _windows.Focus();
             _windows.DroppedDown = true;
+        }
+
+        // Other panels of this profile that show the same camera.
+        List<PanelData> SameCamera(PanelData p)
+        {
+            return _cfg.Panels.FindAll(delegate (PanelData o) { return o != p && o.IsCamera && string.Equals(o.Camera, p.Camera, StringComparison.OrdinalIgnoreCase); });
+        }
+
+        // The camera is open once for all its panels, so they share its format.
+        void SetCameraFormat(PanelData p, int w, int h, int fps)
+        {
+            var all = SameCamera(p);
+            all.Add(p);
+            foreach (var o in all) { o.CameraWidth = w; o.CameraHeight = h; o.CameraFps = fps; }
+        }
+
+        void UseSharedFormat(PanelData p)
+        {
+            var others = SameCamera(p);
+            if (others.Count > 0) { p.CameraWidth = others[0].CameraWidth; p.CameraHeight = others[0].CameraHeight; p.CameraFps = others[0].CameraFps; }
+        }
+
+        // "+" next to the crop button: a new panel with another part of the same camera picture.
+        PanelData _cropFrom;
+        void AddCrop()
+        {
+            var from = Current;
+            if (from == null || !from.IsCamera || _cropEditor != null) return;
+            string name;
+            using (var f = new PromptForm(L.T("Another crop of this camera", "Outro recorte desta câmera"),
+                                          L.T("Name of the new panel (for example: Button box)", "Nome do novo painel (por exemplo: Button box)"), ""))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+                name = f.Value;
+            }
+            var p = from.Clone();
+            p.Section = _cfg.NewSectionName();
+            p.Name = name;
+            p.Enabled = true;
+            p.RecenterSeq = 0;
+            p.Mask = ""; p.MaskFeather = 0;
+            p.CropLeft = p.CropTop = p.CropRight = p.CropBottom = 0;
+            p.WheelFollow = false; p.WheelPivotX = p.WheelPivotY = -1;
+            p.Width = 0.35f;
+            p.X = from.X + (from.Width + p.Width) / 2 + 0.03f;  // beside the first one
+            _cfg.Panels.Add(p);
+            Save();
+            RefreshPanelList(p);
+            _cropFrom = from;
+            _cropIsNew = true;
+            OpenCropEditor();
         }
 
         void RenamePanel()

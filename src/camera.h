@@ -7,6 +7,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -39,6 +40,7 @@ class CameraCapture : public FrameSource {
 
   void SetMaxFps(int fps) override { m_maxFps = fps; }
   bool Update() override;
+  uint64_t Updates() const { return m_updates; }  // times Update() found a new frame
   bool BeginRead() override;
   void EndRead() override;
   ID3D11Texture2D* Texture() const override { return m_consumerTex.Get(); }
@@ -90,6 +92,7 @@ class CameraCapture : public FrameSource {
   UINT m_width = 0, m_height = 0;
   uint64_t m_generation = 0;
   uint64_t m_seenSeq = 0;
+  uint64_t m_updates = 0;
   uint32_t m_seenStop = 0;
   int64_t m_lastUpdate = 0;
 
@@ -105,6 +108,33 @@ class CameraCapture : public FrameSource {
   std::atomic<bool> m_snapshotWanted{false};
 
   std::jthread m_worker;  // last member: stopped and joined first
+};
+
+// One panel's view of a camera. A camera can only be opened once, so panels that show different
+// crops of it share one CameraCapture (with no frame limit) and each keeps its own pace.
+class CameraView : public FrameSource {
+ public:
+  CameraView(std::shared_ptr<CameraCapture> camera, int maxFps) : m_camera(std::move(camera)), m_maxFps(maxFps) {}
+
+  void SetMaxFps(int fps) override { m_maxFps = fps; }
+  bool Update() override;
+  bool BeginRead() override { return m_camera->BeginRead(); }
+  void EndRead() override { m_camera->EndRead(); }
+  ID3D11Texture2D* Texture() const override { return m_camera->Texture(); }
+  UINT Width() const override { return m_camera->Width(); }
+  UINT Height() const override { return m_camera->Height(); }
+  uint64_t Generation() const override { return m_camera->Generation(); }
+  bool IsCapturing() const override { return m_camera->IsCapturing(); }
+  int MeasuredFps() const override { return m_camera->MeasuredFps(); }
+  bool IsBusy() const override { return m_camera->IsBusy(); }
+  void RequestSnapshot(const std::wstring& path) override { m_camera->RequestSnapshot(path); }
+  int64_t FrameTime() const override { return m_camera->FrameTime(); }
+
+ private:
+  const std::shared_ptr<CameraCapture> m_camera;
+  int m_maxFps;
+  uint64_t m_seen = 0;
+  int64_t m_next = 0;  // QPC time from which the next frame may be shown
 };
 
 }  // namespace wp

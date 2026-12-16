@@ -322,6 +322,8 @@ struct SessionState {
   int wheelHead = 0, wheelCount = 0;
   int64_t lastWheelTime = 0;
   std::vector<std::unique_ptr<Panel>> panels;
+  // Open cameras by name: panels with the same camera share it (it closes with its last panel).
+  std::vector<std::pair<std::wstring, std::weak_ptr<CameraCapture>>> cameras;
   std::vector<XrCompositionLayerQuad> quads;
   std::vector<const XrCompositionLayerBaseHeader*> layers;  // reused every frame
 
@@ -521,7 +523,31 @@ static bool RenderPanel(SessionState& s, Panel& p) {
 // ---------------------------------------------------------------------------
 // Config / panels
 
-static void ApplyConfig(SessionState& s, const Config& cfg) {
+// The camera of a panel, shared with the other panels that show it.
+static std::shared_ptr<CameraCapture> OpenCamera(SessionState& s, const PanelConfig& pc) {
+  std::erase_if(s.cameras, [](auto& c) { return c.second.expired(); });
+  for (auto& [name, cam] : s.cameras)
+    if (_wcsicmp(name.c_str(), pc.camera.c_str()) == 0)
+      if (auto open = cam.lock()) return open;
+  auto cam = std::make_shared<CameraCapture>(s.device.Get(), pc.camera, pc.cameraWidth, pc.cameraHeight, pc.cameraFps, 0);
+  s.cameras.emplace_back(pc.camera, cam);
+  return cam;
+}
+
+static void ApplyConfig(SessionState& s, Config cfg) {
+  // A camera has one format at a time: panels that share it use the first enabled one's.
+  for (size_t i = 0; i < cfg.panels.size(); ++i) {
+    PanelConfig& pc = cfg.panels[i];
+    if (pc.camera.empty() || !pc.enabled) continue;
+    for (size_t k = 0; k < i; ++k) {
+      const PanelConfig& first = cfg.panels[k];
+      if (!first.enabled || _wcsicmp(first.camera.c_str(), pc.camera.c_str()) != 0) continue;
+      pc.cameraWidth = first.cameraWidth;
+      pc.cameraHeight = first.cameraHeight;
+      pc.cameraFps = first.cameraFps;
+      break;
+    }
+  }
   const bool firstLoad = !s.configLoaded;
   const bool recenterAll = !firstLoad && cfg.recenterAllSeq != s.recenterAllSeq;
   s.recenterAllSeq = cfg.recenterAllSeq;
@@ -541,6 +567,16 @@ static void ApplyConfig(SessionState& s, const Config& cfg) {
 
   std::vector<std::unique_ptr<Panel>> old = std::move(s.panels);
   s.panels.clear();
+  // Close everything that is no longer needed first: a camera must be let go by all its panels
+  // before it is opened again (other format, other panel).
+  for (auto& o : old) {
+    const PanelConfig* pc = nullptr;
+    for (auto& c : cfg.panels)
+      if (c.section == o->cfg.section) pc = &c;
+    if (pc && pc->enabled && pc->SameTarget(o->cfg) && pc->showCursor == o->cfg.showCursor) continue;
+    o->capture.reset();
+    DestroySwapchain(*o);
+  }
   for (const auto& pc : cfg.panels) {
     std::unique_ptr<Panel> panel;
     for (auto& o : old) {
@@ -550,10 +586,6 @@ static void ApplyConfig(SessionState& s, const Config& cfg) {
       }
     }
     if (panel) {
-      if (!pc.SameTarget(panel->cfg) || pc.showCursor != panel->cfg.showCursor || !pc.enabled) {
-        panel->capture.reset();
-        DestroySwapchain(*panel);
-      }
       if (pc.recenterSeq != panel->cfg.recenterSeq) panel->pendingRecenter = true;
       if (!pc.SameLook(panel->cfg)) panel->needsRedraw = true;
     } else {
@@ -573,8 +605,7 @@ static void ApplyConfig(SessionState& s, const Config& cfg) {
     panel->cfg = pc;
     if (pc.enabled && !panel->capture) {
       if (!pc.camera.empty())
-        panel->capture = std::make_unique<CameraCapture>(s.device.Get(), pc.camera, pc.cameraWidth, pc.cameraHeight,
-                                                         pc.cameraFps, pc.maxFps);
+        panel->capture = std::make_unique<CameraView>(OpenCamera(s, pc), pc.maxFps);
       else
         panel->capture = std::make_unique<WindowCapture>(s.device.Get(), pc.windowTitle, pc.processName,
                                                          pc.maxFps, pc.showCursor, pc.windowKind, pc.monitor);
@@ -721,7 +752,7 @@ static void WriteStatus(SessionState& s) {
 
 static void UpdateSession(SessionState& s, XrTime displayTime) {
   Config cfg;
-  if (g_configWorker.TryTake(cfg)) ApplyConfig(s, cfg);
+  if (g_configWorker.TryTake(cfg)) ApplyConfig(s, std::move(cfg));
   HandleHotkeys(s);
   ProcessRecenters(s, displayTime);
 

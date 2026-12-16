@@ -604,6 +604,21 @@ bool CameraCapture::Update() {
   if (fps > 0 && m_lastUpdate != 0 && now - m_lastUpdate < CamQpcFreq() / fps) return false;
   m_seenSeq = seq;
   m_lastUpdate = now;
+  ++m_updates;
+  return true;
+}
+
+bool CameraView::Update() {
+  m_camera->Update();  // whichever panel comes first picks up the new frame
+  if (!m_camera->Texture() || m_camera->Updates() == m_seen) return false;
+  // The game asks at its own rate, so frames are seen a little early or late: keep the pace on
+  // average (a strict minimum gap would drop every other frame of a 60 fps camera at a 60 limit).
+  if (m_maxFps > 0) {
+    const int64_t now = CamNow(), period = CamQpcFreq() / m_maxFps;
+    if (now < m_next) return false;
+    m_next = std::max(m_next, now - period) + period;
+  }
+  m_seen = m_camera->Updates();
   return true;
 }
 

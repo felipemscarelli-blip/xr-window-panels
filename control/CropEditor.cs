@@ -56,6 +56,16 @@ namespace XRWindowPanels
         // Center the polygon turns around, view coordinates (x < 0 = not set: polygon center).
         public PointF Pivot { get { return _pivot; } set { _pivot = value; Invalidate(); } }
 
+        // Zoom: wheel over the picture or the buttons. _viewX/_viewY: left/top edge of what is shown, 0..1 of the picture.
+        const float MaxZoom = 12f;
+        float _zoom = 1f, _viewX, _viewY;
+        readonly RoundButton _zoomOut, _zoomFit, _zoomIn;
+        bool _panning;
+        PointF _grab;  // from the pointer to the dragged point
+        Point _panFrom;
+        DateTime _lastNudge;
+        int _nudged = -1;
+
         int _drag = -1, _selected = -1, _hover = -1;
         bool _movingAll, _pressed, _moved;
         Point _downAt;
@@ -71,9 +81,7 @@ namespace XRWindowPanels
             _title = new Label { Text = title, AutoSize = false, Font = new Font("Segoe UI Semibold", 12f), ForeColor = Theme.Fg };
             _hint = new Label
             {
-                AutoSize = false, ForeColor = Theme.Muted,
-                Text = L.T("Click to add points · drag a point to move it · click a line to insert · right-click deletes · drag inside moves it all",
-                           "Clique para pôr pontos · arraste um ponto para mover · clique numa linha insere · botão direito apaga · arraste por dentro move tudo")
+                AutoSize = false, ForeColor = Theme.Muted, AutoEllipsis = true
             };
             _info = new Label { AutoSize = false, ForeColor = Theme.Muted, TextAlign = ContentAlignment.MiddleRight };
             _warn = new Label { AutoSize = false, ForeColor = Theme.Wait, Visible = false };
@@ -94,6 +102,9 @@ namespace XRWindowPanels
             _delay = new NumericUpDown { Minimum = 0, Maximum = 500, Increment = 10, Value = 80, BorderStyle = BorderStyle.FixedSingle };
             _ms = new Label { Text = "ms", AutoSize = false, ForeColor = Theme.Muted };
             _detect = new RoundButton { Text = L.T("Detect wheel", "Detectar volante") };
+            _zoomOut = new RoundButton { Text = "−" };
+            _zoomFit = new RoundButton { Text = "100%" };
+            _zoomIn = new RoundButton { Text = "+" };
             var featherLabel = new Label { Text = L.T("Soft edge", "Borda suave"), AutoSize = false, ForeColor = Theme.Muted, TextAlign = ContentAlignment.MiddleRight };
             var px = new Label { Text = "px", AutoSize = false, ForeColor = Theme.Muted };
             var tips = new ToolTip();
@@ -109,7 +120,15 @@ namespace XRWindowPanels
                                         "Quanto a imagem da câmera chega atrasada em relação ao volante. Gire rápido no VR: se o recorte gira antes da imagem, aumente; se depois, diminua."));
             tips.SetToolTip(_detect, L.T("Turn the wheel after clicking: the axis that moves is the one used", "Gire o volante depois de clicar: o eixo que se mexer é o usado"));
 
-            _title.SetBounds(16, 10, 748, 26);
+            tips.SetToolTip(_zoomOut, L.T("Zoom out", "Diminuir o zoom"));
+            tips.SetToolTip(_zoomFit, L.T("Show the whole picture", "Mostrar a foto inteira"));
+            tips.SetToolTip(_zoomIn, L.T("Zoom in on the selected point. The mouse wheel zooms where the pointer is.",
+                                         "Aproximar no ponto selecionado. A roda do mouse aproxima onde o ponteiro está."));
+
+            _title.SetBounds(16, 10, 610, 26);
+            _zoomOut.SetBounds(636, 6, 32, 28);
+            _zoomFit.SetBounds(672, 6, 56, 28);
+            _zoomIn.SetBounds(732, 6, 32, 28);
             _hint.SetBounds(16, 38, 748, 18);
             _rect.SetBounds(16, 504, 100, 30);
             _clear.SetBounds(122, 504, 100, 30);
@@ -133,7 +152,8 @@ namespace XRWindowPanels
             _cancel.SetBounds(560, 594, 100, 32);
             _save.SetBounds(666, 594, 98, 32);
             Controls.AddRange(new Control[] { _title, _hint, _rect, _clear, _undo, _photo, featherLabel, _feather, px, _info, _warn, _bigger, _cancel, _save,
-                                              _wheelChk, _rangeLabel, _range, _deg, _invertChk, _delayLabel, _delay, _ms, _detect });
+                                              _wheelChk, _rangeLabel, _range, _deg, _invertChk, _delayLabel, _delay, _ms, _detect,
+                                              _zoomOut, _zoomFit, _zoomIn });
             tips.SetToolTip(_bigger, L.T("The camera's 4K format (30 fps): the crop gets 3× more detail", "O formato 4K da câmera (30 fps): o recorte ganha 3× mais detalhe"));
             _bigger.Click += delegate { if (WantBigger != null) WantBigger(); };
 
@@ -145,6 +165,10 @@ namespace XRWindowPanels
                 _selected = -1;
                 Fire();
             };
+            _zoomOut.Click += delegate { ZoomAt(ButtonCenter(), 1 / 1.6f); Focus(); };
+            _zoomIn.Click += delegate { ZoomAt(ButtonCenter(), 1.6f); Focus(); };
+            _zoomFit.Click += delegate { SetZoom(1, 0, 0); Focus(); };
+            SetZoom(1, 0, 0);
             _clear.Click += delegate { Remember(); Points.Clear(); _selected = -1; Fire(); };
             _undo.Click += delegate { Undo(); };
             _photo.Click += delegate { if (WantPicture != null) WantPicture(); };
@@ -231,8 +255,8 @@ namespace XRWindowPanels
             base.Dispose(disposing);
         }
 
-        // Where the picture is drawn: as big as fits, keeping the camera's shape (16:9 when unknown).
-        Rectangle Area()
+        // Where the picture is shown: as big as fits, keeping the camera's shape (16:9 when unknown).
+        Rectangle Frame()
         {
             var box = new Rectangle(16, 62, ClientSize.Width - 32, 432);
             float aspect = _picture != null ? (float)_picture.Width / Math.Max(1, _picture.Height) : 16f / 9f;
@@ -241,15 +265,74 @@ namespace XRWindowPanels
             return new Rectangle(box.X + (box.Width - w) / 2, box.Y + (box.Height - h) / 2, w, h);
         }
 
+        // Where the whole picture would be: the frame, or bigger than it when zoomed in.
+        RectangleF Area()
+        {
+            var f = Frame();
+            float w = f.Width * _zoom, h = f.Height * _zoom;
+            return new RectangleF(f.X - _viewX * w, f.Y - _viewY * h, w, h);
+        }
+
+        void SetZoom(float zoom, float viewX, float viewY)
+        {
+            _zoom = Math.Max(1f, Math.Min(MaxZoom, zoom));
+            if (_zoom < 1.02f) _zoom = 1f;
+            float max = 1 - 1 / _zoom;
+            _viewX = Math.Max(0, Math.Min(max, viewX));
+            _viewY = Math.Max(0, Math.Min(max, viewY));
+            _zoomFit.Text = Math.Round(_zoom * 100) + "%";
+            _zoomOut.Enabled = _zoomFit.Enabled = _zoom > 1f;
+            _zoomIn.Enabled = _zoom < MaxZoom;
+            _hint.Text = _zoom > 1f
+                ? L.T("Drag the picture to move around · drag a point, or select it and use the arrow keys (1 camera pixel, Shift = 10)",
+                      "Arraste a foto para andar por ela · arraste um ponto, ou selecione e use as setas (1 pixel da câmera, Shift = 10)")
+                : L.T("Click to add points · drag a point to move it · click a line to insert · right-click deletes · drag inside moves it all · wheel zooms",
+                      "Clique põe ponto · arraste um ponto para mover · clique na linha insere · botão direito apaga · arraste por dentro move tudo · roda dá zoom");
+            Invalidate();
+        }
+
+        // Zooms keeping the picture under the screen point where it is.
+        void ZoomAt(PointF at, float factor)
+        {
+            var f = Frame();
+            float fx = (at.X - f.X) / f.Width, fy = (at.Y - f.Y) / f.Height;  // 0..1 of the frame
+            float nx = _viewX + fx / _zoom, ny = _viewY + fy / _zoom;           // the picture there
+            float z = Math.Max(1f, Math.Min(MaxZoom, _zoom * factor));
+            SetZoom(z, nx - fx / z, ny - fy / z);
+        }
+
+        // The buttons zoom on the selected point (brought to the middle), else on the middle of the view.
+        PointF ButtonCenter()
+        {
+            var f = Frame();
+            if (_selected >= 0 && _selected < Points.Count)
+            {
+                float half = 0.5f / _zoom;
+                SetZoom(_zoom, Points[_selected].X - half, Points[_selected].Y - half);
+                return ToScreen(Points[_selected]);
+            }
+            return new PointF(f.X + f.Width / 2f, f.Y + f.Height / 2f);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (_pressed || _dragPivot || _panning || !Frame().Contains(e.Location)) return;
+            ZoomAt(e.Location, (float)Math.Pow(1.25, e.Delta / 120.0));
+        }
+
         PointF ToScreen(PointF n) { var a = Area(); return new PointF(a.X + n.X * a.Width, a.Y + n.Y * a.Height); }
         PointF ToNorm(Point s)
         {
             var a = Area();
-            return new PointF(Math.Max(0f, Math.Min(1f, (s.X - a.X) / (float)a.Width)), Math.Max(0f, Math.Min(1f, (s.Y - a.Y) / (float)a.Height)));
+            return new PointF(Math.Max(0f, Math.Min(1f, (s.X - a.X) / a.Width)), Math.Max(0f, Math.Min(1f, (s.Y - a.Y) / a.Height)));
         }
+        // Points outside what is shown (zoomed in) can't be grabbed.
+        bool InView(Point s) { return _zoom <= 1f || Frame().Contains(s); }
 
         int HitHandle(Point s)
         {
+            if (!InView(s)) return -1;
             for (int i = Points.Count - 1; i >= 0; i--)
             {
                 var p = ToScreen(Points[i]);
@@ -296,6 +379,7 @@ namespace XRWindowPanels
         void Undo()
         {
             if (_undoStack.Count == 0) return;
+            _nudged = -1;
             Points.Clear();
             Points.AddRange(_undoStack.Pop());
             _selected = -1;
@@ -335,7 +419,8 @@ namespace XRWindowPanels
         {
             base.OnMouseDown(e);
             Focus();
-            if (!Area().Contains(e.Location) && HitHandle(e.Location) < 0) return;
+            if (e.Button == MouseButtons.Middle && _zoom > 1f && Frame().Contains(e.Location)) { _panning = true; _panFrom = e.Location; return; }
+            if (!Frame().Contains(e.Location) && HitHandle(e.Location) < 0) return;
             if (e.Button == MouseButtons.Left && HitPivot(e.Location))
             {
                 _dragPivot = true;
@@ -352,6 +437,7 @@ namespace XRWindowPanels
             _pressed = true; _moved = false; _movingAll = false;
             _downAt = e.Location;
             _lastNorm = ToNorm(e.Location);
+            _grab = h >= 0 ? new PointF(Points[h].X - _lastNorm.X, Points[h].Y - _lastNorm.Y) : PointF.Empty;
             if (h >= 0) { _drag = h; _selected = h; Invalidate(); return; }
             int edge = HitEdge(e.Location);
             if (edge >= 0 && Points.Count < MaxPoints)
@@ -364,7 +450,7 @@ namespace XRWindowPanels
 
         bool HitPivot(Point s)
         {
-            if (!_wheelChk.Checked || Points.Count < 3) return false;
+            if (!_wheelChk.Checked || Points.Count < 3 || !InView(s)) return false;
             var c = ToScreen(PivotOrCenter());
             return (c.X - s.X) * (c.X - s.X) + (c.Y - s.Y) * (c.Y - s.Y) <= 12 * 12;
         }
@@ -372,6 +458,14 @@ namespace XRWindowPanels
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (_panning)
+            {
+                var a = Area();
+                SetZoom(_zoom, _viewX - (e.X - _panFrom.X) / a.Width, _viewY - (e.Y - _panFrom.Y) / a.Height);
+                _panFrom = e.Location;
+                Cursor = Cursors.SizeAll;
+                return;
+            }
             if (_dragPivot) { _pivot = ToNorm(e.Location); Invalidate(); return; }
             if (!_pressed)
             {
@@ -379,12 +473,20 @@ namespace XRWindowPanels
                 int h = HitHandle(e.Location);
                 if (h != _hover) { _hover = h; Invalidate(); }
                 Cursor = h >= 0 ? Cursors.SizeAll : HitEdge(e.Location) >= 0 ? Cursors.Cross
-                       : Inside(ToNorm(e.Location)) && Area().Contains(e.Location) ? Cursors.Hand : Area().Contains(e.Location) ? Cursors.Cross : Cursors.Default;
+                       : _zoom <= 1f && Inside(ToNorm(e.Location)) && Frame().Contains(e.Location) ? Cursors.Hand : Frame().Contains(e.Location) ? Cursors.Cross : Cursors.Default;
                 return;
             }
             var n = ToNorm(e.Location);
             if (!_moved && Math.Abs(e.X - _downAt.X) + Math.Abs(e.Y - _downAt.Y) < DragStart) return;
-            if (_drag >= 0) { Points[_drag] = n; _moved = true; Invalidate(); return; }
+            if (_drag >= 0)
+            {
+                // Keeps the distance to the pointer: grabbing a point off its center doesn't make it jump.
+                Points[_drag] = new PointF(Math.Max(0f, Math.Min(1f, n.X + _grab.X)), Math.Max(0f, Math.Min(1f, n.Y + _grab.Y)));
+                _moved = true;
+                Invalidate();
+                return;
+            }
+            if (_zoom > 1f) { _panning = true; _pressed = false; _panFrom = _downAt; return; }  // zoomed in: dragging moves the view
             if (!_moved) _movingAll = Inside(_lastNorm);
             _moved = true;
             if (_movingAll)
@@ -403,12 +505,13 @@ namespace XRWindowPanels
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (_panning) { _panning = false; Cursor = Cursors.Default; return; }
             if (_dragPivot && e.Button == MouseButtons.Left) { _dragPivot = false; Fire(); return; }
             if (!_pressed || e.Button != MouseButtons.Left) return;
             _pressed = false;
             bool changed = false;
             if (_moved && (_drag >= 0 || _movingAll)) changed = true;
-            else if (!_moved && _drag < 0 && Area().Contains(e.Location) && Points.Count < MaxPoints)
+            else if (!_moved && _drag < 0 && Frame().Contains(e.Location) && Points.Count < MaxPoints)
             {
                 Points.Add(ToNorm(e.Location));  // plain click: a new point after the last one
                 _selected = Points.Count - 1;
@@ -429,7 +532,26 @@ namespace XRWindowPanels
         {
             if (k == Keys.Escape) { if (Done != null) Done(false); return true; }
             if (k == (Keys.Control | Keys.Z)) { Undo(); return true; }
+            var arrow = k & Keys.KeyCode;
+            if (Focused && (k & ~(Keys.KeyCode | Keys.Shift)) == 0 && (arrow == Keys.Left || arrow == Keys.Right || arrow == Keys.Up || arrow == Keys.Down))
+            {
+                int step = (k & Keys.Shift) != 0 ? 10 : 1;
+                Nudge(arrow == Keys.Left ? -step : arrow == Keys.Right ? step : 0, arrow == Keys.Up ? -step : arrow == Keys.Down ? step : 0);
+                return true;
+            }
             return base.ProcessCmdKey(ref msg, k);
+        }
+
+        // Moves the selected point by whole camera pixels. A run of key presses is one undo step.
+        void Nudge(int dx, int dy)
+        {
+            if (_selected < 0 || _selected >= Points.Count || _pressed) return;
+            if (_nudged != _selected || (DateTime.UtcNow - _lastNudge).TotalSeconds > 1.5) Remember();
+            _nudged = _selected;
+            _lastNudge = DateTime.UtcNow;
+            var p = Points[_selected];
+            Points[_selected] = new PointF(Math.Max(0f, Math.Min(1f, p.X + dx / (float)_camSize.Width)), Math.Max(0f, Math.Min(1f, p.Y + dy / (float)_camSize.Height)));
+            Fire();
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -509,13 +631,15 @@ namespace XRWindowPanels
         {
             var g = e.Graphics;
             g.Clear(BackColor);
-            var a = Area();
+            var a = Frame();
+            if (_zoom > 1f) g.SetClip(a);  // points and lines outside the view stay out
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var bg = new SolidBrush(Color.FromArgb(40, 40, 40))) g.FillRectangle(bg, a);
             if (_picture != null)
             {
                 g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                g.DrawImage(_picture, a);
+                var src = new RectangleF(_viewX * _picture.Width, _viewY * _picture.Height, _picture.Width / _zoom, _picture.Height / _zoom);
+                g.DrawImage(_picture, a, src, GraphicsUnit.Pixel);
             }
             if (_message.Length > 0)
             {
