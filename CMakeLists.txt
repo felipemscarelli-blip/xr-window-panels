@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # The version lives here only: it reaches the layer (XRWP_VERSION) and the control app (Version.cs).
-project(XRWindowPanels VERSION 0.9.0 LANGUAGES CXX)
+project(XRWindowPanels VERSION 0.10.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,11 +66,11 @@ add_custom_target(control_app ALL
           /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Management.dll
           /r:third_party\\webview2\\Microsoft.Web.WebView2.Core.dll
           /win32icon:assets\\icon.ico
-          control\\ControlPanel.cs control\\Input.cs control\\Ui.cs control\\Web.cs control\\CropEditor.cs "${VERSION_CS_NATIVE}"
+          control\\ControlPanel.cs control\\Input.cs control\\Ui.cs control\\Web.cs control\\CropEditor.cs control\\Diagnostics.cs "${VERSION_CS_NATIVE}"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           "${WEBVIEW2_DIR}/Microsoft.Web.WebView2.Core.dll"
           "${WEBVIEW2_DIR}/WebView2Loader.dll"
           $<TARGET_FILE_DIR:XRWindowPanels>
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
   DEPENDS XRWindowPanels
-  SOURCES control/ControlPanel.cs control/Input.cs control/Ui.cs control/Web.cs control/CropEditor.cs)
+  SOURCES control/ControlPanel.cs control/Input.cs control/Ui.cs control/Web.cs control/CropEditor.cs control/Diagnostics.cs)

@@ -51,6 +51,7 @@ namespace XRWindowPanels
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int size);
         [DllImport("kernel32.dll")] public static extern ulong GetTickCount64();
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern int GetPrivateProfileString(string sec, string key, string def, StringBuilder ret, int size, string file);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool WritePrivateProfileString(string sec, string key, string value, string file);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern int GetPrivateProfileSectionNames(char[] buf, int size, string file);
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
@@ -105,6 +106,7 @@ namespace XRWindowPanels
         public int WheelDelay = 80;                   // camera delay, ms
         public int ShowWhen;                          // 0 always, 1 looking down, 2 hold shortcut, 3 either
         public int LookDownDeg = 25;
+        public bool KeepPlace;                        // copied panel: shares the other panels' center instead of appearing in front of the head
 
         public bool IsCamera { get { return Camera.Length > 0 && !IsWeb; } }
 
@@ -133,6 +135,14 @@ namespace XRWindowPanels
         }
 
         public PanelData Clone() { return (PanelData)MemberwiseClone(); }
+
+        // Shows the same window, page, monitor or camera (with the same name in the list).
+        public bool SameSource(PanelData o)
+        {
+            if (DisplayName != o.DisplayName || IsWeb != o.IsWeb) return false;
+            if (IsWeb) return Url == o.Url;
+            return Window == o.Window && Process == o.Process && WindowKind == o.WindowKind && Monitor == o.Monitor && Camera == o.Camera;
+        }
     }
 
     // A named set of panels. The default profile lives in config.ini; the others in
@@ -339,6 +349,7 @@ namespace XRWindowPanels
                 p.WheelDelay = ReadI(file, sec, "WheelDelay", 80);
                 p.ShowWhen = ReadI(file, sec, "ShowWhen", 0);
                 p.LookDownDeg = ReadI(file, sec, "LookDownDeg", 25);
+                p.KeepPlace = ReadB(file, sec, "KeepPlace", false);
                 list.Add(p);
             }
         }
@@ -412,6 +423,7 @@ namespace XRWindowPanels
                     sb.AppendLine("ShowWhen=" + p.ShowWhen);
                     sb.AppendLine("LookDownDeg=" + p.LookDownDeg);
                 }
+                if (p.KeepPlace) sb.AppendLine("KeepPlace=1");
             }
         }
 
@@ -477,15 +489,59 @@ namespace XRWindowPanels
             }
         }
 
-        public string NewSectionName()
+        public string NewSectionName() { return NewSectionName(Current); }
+
+        static string NewSectionName(Profile profile)
         {
             int max = 0;
-            foreach (var p in Panels)
+            foreach (var p in profile.Panels)
             {
                 int n;
                 if (int.TryParse(p.Section.Substring(5), out n) && n > max) max = n;
             }
             return "Panel" + (max + 1);
+        }
+
+        // ---- Panels from one profile to another
+
+        // The layer keeps recentered positions in anchors.ini, one section per profile and panel.
+        string AnchorKey(Profile p, string section) { return (p.IsDefault ? "" : p.Name + "|") + section; }
+
+        void CopyAnchor(string from, string to)
+        {
+            string file = System.IO.Path.Combine(Dir, "anchors.ini");
+            if (from == to || !File.Exists(file)) return;
+            Native.WritePrivateProfileString(to, null, null, file);  // left behind by a removed panel
+            if (Read(file, from, "Space", "").Length == 0) return;
+            foreach (string key in new[] { "Space", "X", "Y", "Z", "Yaw" })
+                Native.WritePrivateProfileString(to, key, Read(file, from, key, ""), file);
+        }
+
+        // Copies a panel with everything it has, position included. replace: a panel of "to" that
+        // gives its place to the copy (null = one more panel).
+        public PanelData CopyPanel(PanelData panel, Profile from, Profile to, PanelData replace)
+        {
+            var p = panel.Clone();
+            if (replace != null) { p.Section = replace.Section; p.RecenterSeq = replace.RecenterSeq; }
+            else
+            {
+                if (to.Panels.Exists(delegate (PanelData x) { return string.Equals(x.Section, p.Section, StringComparison.OrdinalIgnoreCase); }))
+                    p.Section = NewSectionName(to);
+                p.RecenterSeq = 0;
+            }
+            p.KeepPlace = true;
+            if (p.IsWeb) p.Window = WebPage.TitleFor(p.Section);  // its own browser window
+            if (p.IsCamera)
+            {
+                // Panels with the same camera share its format.
+                var same = to.Panels.Find(delegate (PanelData x) { return x != replace && x.IsCamera && string.Equals(x.Camera, p.Camera, StringComparison.OrdinalIgnoreCase); });
+                if (same != null) { p.CameraWidth = same.CameraWidth; p.CameraHeight = same.CameraHeight; p.CameraFps = same.CameraFps; }
+            }
+            CopyAnchor(AnchorKey(from, panel.Section), AnchorKey(to, p.Section));
+            if (replace != null) to.Panels[to.Panels.IndexOf(replace)] = p;
+            else to.Panels.Add(p);
+            if (!to.IsDefault) SaveProfile(to);  // the default profile is written by Save()
+            return p;
         }
 
         // ---- Profile management
@@ -506,7 +562,11 @@ namespace XRWindowPanels
         {
             var p = new Profile { Name = name, Match = match };
             if (copyFrom != null)
-                foreach (var panel in copyFrom.Panels) p.Panels.Add(panel.Clone());
+                foreach (var panel in copyFrom.Panels)
+                {
+                    p.Panels.Add(panel.Clone());
+                    CopyAnchor(AnchorKey(copyFrom, panel.Section), AnchorKey(p, panel.Section));
+                }
             SaveProfile(p);
             Profiles.Add(p);
             SortProfiles();
@@ -517,6 +577,8 @@ namespace XRWindowPanels
         {
             File.Move(ProfilePath(p), System.IO.Path.Combine(ProfilesDir, name + ".ini"));
             if (string.Equals(Pinned, p.Name, StringComparison.OrdinalIgnoreCase)) Pinned = name;
+            var renamed = new Profile { Name = name };
+            foreach (var panel in p.Panels) CopyAnchor(AnchorKey(p, panel.Section), AnchorKey(renamed, panel.Section));
             p.Name = name;
             SortProfiles();
         }
@@ -652,7 +714,7 @@ namespace XRWindowPanels
     class WinItem
     {
         public string Title, Process;
-        public bool Overlay;
+        public bool Overlay, Minimized;
         public int Width, Height;
         public string Monitor;  // set for a whole-monitor entry
         public bool Primary;
@@ -739,7 +801,7 @@ namespace XRWindowPanels
                 if (title == "Program Manager" || WebPage.IsHostTitle(title)) return true;
                 Native.RECT r;
                 Native.GetWindowRect(h, out r);
-                list.Add(new WinItem { Title = title, Process = ProcessName(pid), Overlay = Native.IsOverlay(h),
+                list.Add(new WinItem { Title = title, Process = ProcessName(pid), Overlay = Native.IsOverlay(h), Minimized = Native.IsIconic(h),
                                        Width = r.Right - r.Left, Height = r.Bottom - r.Top });
                 return true;
             }, IntPtr.Zero);
@@ -749,13 +811,19 @@ namespace XRWindowPanels
 
         static string ProcessName(uint pid)
         {
+            string path = ProcessPath(pid);
+            return path != null ? System.IO.Path.GetFileName(path) : "?";
+        }
+
+        public static string ProcessPath(uint pid)
+        {
             IntPtr h = Native.OpenProcess(0x1000 /*QUERY_LIMITED_INFORMATION*/, false, pid);
-            if (h == IntPtr.Zero) return "?";
+            if (h == IntPtr.Zero) return null;
             try
             {
                 var sb = new StringBuilder(1024);
                 int size = sb.Capacity;
-                return Native.QueryFullProcessImageName(h, 0, sb, ref size) ? System.IO.Path.GetFileName(sb.ToString()) : "?";
+                return Native.QueryFullProcessImageName(h, 0, sb, ref size) ? sb.ToString() : null;
             }
             finally { Native.CloseHandle(h); }
         }
@@ -1308,9 +1376,12 @@ namespace XRWindowPanels
             cap.Font = new Font(Font.FontFamily, 7.5f, FontStyle.Bold);
             _list = Add(side, new PanelList { BackColor = Theme.Side, Describe = DescribePanel }, 8, 124, 179, 358);
             _list.DoubleClick += delegate { RenamePanel(); };
+            _list.MouseUp += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Right) ShowPanelMenu(e.Location); };
+            tips.SetToolTip(_list, L.T("Right-click: copy to another profile, rename, remove", "Botão direito: copiar para outro perfil, renomear, remover"));
             _list.SelectedIndexChanged += delegate
             {
                 if (_loading) return;
+                CloseDiagnosis();
                 ShowPanel();
                 HighlightSelected();
             };
@@ -1579,7 +1650,11 @@ namespace XRWindowPanels
             {
                 using (var p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, 0, 0, foot.Width, 0);
             };
-            _game = Add(foot, new Label { Font = new Font(Font, FontStyle.Bold) }, 14, 9, 480, 18);
+            _game = Add(foot, new Label { Font = new Font(Font, FontStyle.Bold), AutoEllipsis = true }, 14, 9, 330, 18);
+            var why = Add(foot, new RoundButton { Text = L.T("Why doesn't it show?", "Por que não aparece?") }, 350, 4, 156, 26);
+            tips.SetToolTip(why, L.T("Checks the installation, the game and each panel, and says what to do",
+                                     "Verifica a instalação, o jogo e cada painel, e diz o que fazer"));
+            why.Click += delegate { OpenDiagnosis(); };
             var version = Add(foot, new Label { Text = "v" + AppVersion.Text, ForeColor = Theme.Muted, TextAlign = ContentAlignment.MiddleRight }, 506, 8, 72, 18);
             var autostart = Add(foot, new Toggle { Text = L.T("Start with Windows", "Iniciar com o Windows"), Checked = AutoStart.Enabled }, 588, 5, 186, 24);
             tips.SetToolTip(autostart, L.T("Opens the app minimized to the tray when you sign in to Windows, so shortcuts work right away.", "Abre o app minimizado na bandeja ao entrar no Windows, para os atalhos já funcionarem."));
@@ -2249,6 +2324,7 @@ namespace XRWindowPanels
             p.Name = name;
             p.Enabled = true;
             p.RecenterSeq = 0;
+            p.KeepPlace = false;
             p.Mask = ""; p.MaskFeather = 0;
             p.CropLeft = p.CropTop = p.CropRight = p.CropBottom = 0;
             p.WheelFollow = false; p.WheelPivotX = p.WheelPivotY = -1;
@@ -2260,6 +2336,77 @@ namespace XRWindowPanels
             _cropFrom = from;
             _cropIsNew = true;
             OpenCropEditor();
+        }
+
+        // Right-click on a panel of the list.
+        void ShowPanelMenu(Point at)
+        {
+            int i = _list.IndexFromPoint(at);
+            if (i < 0 || i >= _list.Items.Count || !_list.GetItemRectangle(i).Contains(at) || _cropEditor != null) return;
+            _list.SelectedIndex = i;
+            var menu = PanelMenu(Current);
+            menu.Closed += delegate { BeginInvoke((MethodInvoker)menu.Dispose); };
+            menu.Show(_list, at);
+        }
+
+        ContextMenuStrip PanelMenu(PanelData p)
+        {
+            var menu = new ContextMenuStrip();
+            var copy = new ToolStripMenuItem(L.T("Copy to profile", "Copiar para o perfil"));
+            foreach (var target in _cfg.All)
+            {
+                var to = target;
+                if (to != _cfg.Current) copy.DropDownItems.Add(to.Label.Replace("&", "&&"), null, delegate { CopyPanelTo(p, to); });
+            }
+            if (copy.DropDownItems.Count > 0) copy.DropDownItems.Add(new ToolStripSeparator());
+            copy.DropDownItems.Add(L.T("New profile...", "Novo perfil..."), null, delegate { CopyPanelToNewProfile(p); });
+            menu.Items.Add(copy);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(L.T("Rename...", "Renomear..."), null, delegate { RenamePanel(); });
+            menu.Items.Add(L.T("Remove", "Remover"), null, delegate { RemovePanel(); });
+            return menu;
+        }
+
+        void CopyPanelTo(PanelData p, Profile to)
+        {
+            var replace = to.Panels.Find(delegate (PanelData x) { return x.SameSource(p); });
+            if (replace != null)
+            {
+                var answer = MessageBox.Show(this,
+                    string.Format(L.T("The profile \"{0}\" already has the panel \"{1}\".\n\nYes: replace it with this one, position included.\nNo: keep both.",
+                                      "O perfil \"{0}\" já tem o painel \"{1}\".\n\nSim: trocar por este, com a posição.\nNão: ficar com os dois."), to.Label, p.DisplayName),
+                    "XR Window Panels", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (answer == DialogResult.Cancel) return;
+                if (answer == DialogResult.No) replace = null;
+            }
+            try { _cfg.CopyPanel(p, _cfg.Current, to, replace); }
+            catch (Exception ex) { _game.Text = L.T("Error: ", "Erro: ") + ex.Message; return; }
+            Save();  // also tells the layer: the other profile may be the one in use
+            Toast(string.Format(L.T("Copied to \"{0}\", same position", "Copiado para \"{0}\", na mesma posição"), to.Label));
+        }
+
+        void CopyPanelToNewProfile(PanelData p)
+        {
+            string game = UnmatchedGame();
+            using (var f = new PromptForm(L.T("New profile", "Novo perfil"), L.T("Profile name", "Nome do perfil"), ""))
+            {
+                CheckBox useGame = game != null ? f.AddCheck(string.Format(L.T("Use automatically with {0}", "Usar automaticamente com {0}"), game), false) : null;
+                f.Check = delegate (string n) { return _cfg.CheckName(n, null); };
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+                Profile to;
+                try { to = _cfg.CreateProfile(f.Value, useGame != null && useGame.Checked ? game : "", null); }
+                catch (Exception ex) { _game.Text = L.T("Error: ", "Erro: ") + ex.Message; return; }
+                RefreshProfiles();
+                CopyPanelTo(p, to);
+            }
+        }
+
+        // Short confirmation next to the selected panel.
+        readonly ToolTip _toast = new ToolTip();
+        void Toast(string text)
+        {
+            var r = _list.SelectedIndex >= 0 ? _list.GetItemRectangle(_list.SelectedIndex) : Rectangle.Empty;
+            _toast.Show(text, _list, r.Left + 12, r.Bottom + 2, 3000);
         }
 
         void RenamePanel()
@@ -2295,6 +2442,65 @@ namespace XRWindowPanels
             foreach (var w in Windows.List()) _windows.Items.Add(w);
         }
 
+        // ---------------- "Why doesn't it show?" (Diagnostics.cs)
+        DiagView _diag;
+        int _diagSeq;  // ignores results of an earlier check
+
+        void OpenDiagnosis()
+        {
+            if (_cropEditor != null) return;  // finish the crop first
+            if (_diag == null)
+            {
+                _diag = Add(this, new DiagView(), 196, 0, 584, 604);
+                _diag.Again += RunDiagnosis;
+                _diag.Closed += CloseDiagnosis;
+                _diag.BringToFront();
+            }
+            RunDiagnosis();
+        }
+
+        void CloseDiagnosis()
+        {
+            if (_diag == null) return;
+            _diagSeq++;
+            var d = _diag;
+            _diag = null;
+            Controls.Remove(d);
+            BeginInvoke((MethodInvoker)d.Dispose);  // this may be its own button's click
+        }
+
+        void RunDiagnosis()
+        {
+            UpdateStatus();
+            var f = new DiagFacts { Connected = _connected, Game = _gameExe };
+            if (_connected)
+            {
+                var active = _gameProfile != null ? (_cfg.Find(_gameProfile) ?? _cfg.Default) : _cfg.Current;
+                f.Profile = active.Label;
+                foreach (var p in active.Panels)
+                {
+                    int state, w, h, fps;
+                    f.Panels.Add(new DiagFacts.PanelInfo
+                    {
+                        Name = p.DisplayName, Enabled = p.Enabled, IsWeb = p.IsWeb, IsCamera = p.IsCamera, IsMonitor = p.Monitor.Length > 0,
+                        NoUrl = p.Url.Trim().Length == 0, Window = p.Window, Process = p.Process, Opacity = p.Opacity, ShowWhen = ShowWhenText(p),
+                        State = _link.PanelStatus(p.Section, out state, out w, out h, out fps) ? state : -1
+                    });
+                }
+            }
+            int seq = ++_diagSeq;
+            string dir = _cfg.Dir;
+            _diag.Busy();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { f.Collect(dir); }
+                catch (Exception) { }  // go on with what was found so far
+                var items = Diagnosis.Evaluate(f);
+                try { BeginInvoke((MethodInvoker)delegate { if (seq == _diagSeq && _diag != null) _diag.ShowResult(f, items); }); }
+                catch (InvalidOperationException) { }  // app closed
+            });
+        }
+
         // ---------------- Status from the layer
         void UpdateStatus()
         {
@@ -2303,7 +2509,7 @@ namespace XRWindowPanels
             if (_connected && Wheel.Valid) _link.WriteWheel(Wheel.Pos, Stopwatch.GetTimestamp());  // also while the wheel is still
             _game.Text = _connected
                 ? L.T("● Connected · ", "● Conectado · ") + app
-                : L.T("○ No VR game running the layer - changes are saved", "○ Nenhum jogo VR com a camada ativa - as alterações ficam salvas");
+                : L.T("○ No VR game connected · changes are saved", "○ Nenhum jogo VR conectado · alterações salvas");
             _game.ForeColor = _connected ? Theme.Ok : Theme.Muted;
 
             // Which profile the game uses. A layer older than 0.8 only knows config.ini.

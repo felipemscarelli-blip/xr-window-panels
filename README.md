@@ -67,6 +67,7 @@ To remove it, use **`Uninstall.cmd`**. Your `config.ini` is kept.
 - **Show** (any panel): **Always**, **When looking down** (fades in when you tilt your head more than the set angle below the horizon, and fades out when you look back up), **While holding the shortcut** (the **Show while held** shortcut, for example a wheel button), or both. Handy for the desk camera.
 - **Updates/s**: how many times per second the panel image is refreshed. Lower is lighter.
 - The footer shows whether a VR game is connected, and each panel's status in VR.
+- **Closing the app doesn't remove the panels**: the layer draws them inside the game, so windows, monitors and cameras stay in VR. Web pages, custom shortcuts and the crop that turns with the wheel need the app open. To hide everything, press `Ctrl+F12`.
 
 The app is in English, or in Portuguese when Windows is set to Portuguese. To force a language, set the `XRWP_LANG` environment variable to `en` or `pt`.
 
@@ -86,11 +87,23 @@ A profile is its own set of panels. Use one per game, or several for the same ga
 
 - **Default**: the panels you already had. It is used when no other profile matches the game.
 - **New profile**: in the ⋯ menu next to the profile list. If a game is connected, the new profile can be set to start automatically with it, and it can start as a copy of the current panels.
+- **Copy a panel to another profile**: right-click it in the panel list › **Copy to profile**. Everything goes along: window or camera, crop, look, size and position, including a remembered recenter. If that profile already has the panel, the app asks whether to replace it or keep both. With the game open, the copy appears in the same place, not in front of your head.
 - **Games for this profile** (⋯ menu): the game executables that pick this profile automatically, separated by `;` (for example `iRacingSim64DX11.exe`). The **Add the connected game** button fills it in for you.
 - **Use in every game** (⋯ menu): pins the profile, ignoring the game, until you choose **Choose by game** again. The **Next profile** shortcut pins the next profile, so you can switch from your wheel.
 - When a game is connected, the app opens the profile in use and marks it **In use in the game**. You can also edit another profile; it will be used the next time it is picked.
 - Each profile keeps its own remembered recenter positions.
 - Files: the Default profile stays in `config.ini`; the others are in `%LOCALAPPDATA%\XRWindowPanels\profiles\<name>.ini`.
+
+### Why doesn't it show?
+
+If no game connects, or a panel is missing in VR, click **Why doesn't it show?** in the footer. The app checks these and says what to do about each problem:
+
+- **Installation**: whether the layer is registered, switched on and complete, and whether an OpenXR runtime is active.
+- **Other programs**: whether the Sim-QVFR launcher or an environment variable switches the layer off.
+- **The game**: whether it is using OpenXR, loaded the layer, started VR, and uses Direct3D 11 or 12.
+- **Each panel**: program closed, window minimized or with another title, camera in use, monitor off, panels hidden with `Ctrl+F12`, and so on.
+
+The check doesn't read the game's memory or change anything. **Copy report** copies the result as text, to ask for help in an issue. It contains the names of your panels and the game, so read it before posting.
 
 ## In-game shortcuts
 

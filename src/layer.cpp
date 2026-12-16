@@ -312,6 +312,7 @@ struct SessionState {
   bool srgbFormat = false;
 
   bool configLoaded = false;
+  std::wstring profile;  // profile the panels came from ("" = default)
   int recenterAllSeq = 0;
   int toggleAllSeq = 0;
   int selectSeq = 0;
@@ -559,6 +560,8 @@ static void ApplyConfig(SessionState& s, Config cfg) {
   s.saveRecenter = cfg.saveRecenter;
   const bool highlight = !firstLoad && cfg.selectSeq != s.selectSeq;
   s.selectSeq = cfg.selectSeq;
+  const bool otherProfile = !firstLoad && cfg.profile != s.profile;
+  s.profile = cfg.profile;
   s.configLoaded = true;
   if (g_shared) {
     wcsncpy_s(g_shared->profile, cfg.profile.c_str(), _TRUNCATE);
@@ -567,6 +570,12 @@ static void ApplyConfig(SessionState& s, Config cfg) {
 
   std::vector<std::unique_ptr<Panel>> old = std::move(s.panels);
   s.panels.clear();
+  // Center the current panels are placed around. A profile switch or a panel copied from another
+  // profile keeps it, so positions hold; only a brand new panel appears in front of the head.
+  const bool hasCenter = !old.empty();
+  const XrPosef center = hasCenter ? old[0]->anchor : XrPosef{{0, 0, 0, 1}, {0, 0, 0}};
+  const XrSpace centerSpace = hasCenter ? old[0]->anchorSpace : XR_NULL_HANDLE;
+  const bool centerPending = hasCenter && old[0]->pendingRecenter;
   // Close everything that is no longer needed first: a camera must be let go by all its panels
   // before it is opened again (other format, other panel).
   for (auto& o : old) {
@@ -586,7 +595,8 @@ static void ApplyConfig(SessionState& s, Config cfg) {
       }
     }
     if (panel) {
-      if (pc.recenterSeq != panel->cfg.recenterSeq) panel->pendingRecenter = true;
+      // Each profile counts its own recenters: a different number after a switch is not a request.
+      if (!otherProfile && pc.recenterSeq != panel->cfg.recenterSeq) panel->pendingRecenter = true;
       if (!pc.SameLook(panel->cfg)) panel->needsRedraw = true;
     } else {
       panel = std::make_unique<Panel>();
@@ -596,6 +606,10 @@ static void ApplyConfig(SessionState& s, Config cfg) {
         panel->anchor = {QuatAxis(0, 1, 0, sa.yaw), {sa.x, sa.y, sa.z}};
         panel->anchorSpace = sa.stage ? s.stageSpace : s.localSpace;
         Log("Restored saved position for [%s]", Narrow(pc.section).c_str());
+      } else if (hasCenter && (otherProfile || pc.keepPlace)) {
+        panel->anchor = center;
+        panel->anchorSpace = centerSpace;
+        panel->pendingRecenter = centerPending;
       } else {
         panel->pendingRecenter = !firstLoad;  // panels added while playing appear in front of you
       }

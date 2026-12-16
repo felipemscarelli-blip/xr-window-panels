@@ -279,6 +279,7 @@ static void LoadPanels(const Ini& ini, const Ini& anchors, const std::wstring& a
     pc.showWhen = std::clamp(ini.GetInt(sec, L"ShowWhen", 0), 0, 3);
     pc.lookDownDeg = std::clamp(ini.GetFloat(sec, L"LookDownDeg", pc.lookDownDeg), 0.0f, 80.0f);
     pc.enabled = ini.GetBool(sec, L"Enabled", true);
+    pc.keepPlace = ini.GetBool(sec, L"KeepPlace", false);
     pc.x = ini.GetFloat(sec, L"X", pc.x);
     pc.y = ini.GetFloat(sec, L"Y", pc.y);
     pc.z = ini.GetFloat(sec, L"Z", pc.z);

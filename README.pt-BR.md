@@ -67,6 +67,7 @@ Para remover, use **`Uninstall.cmd`**. O `config.ini` é mantido.
 - **Mostrar** (qualquer painel): **Sempre**, **Ao olhar para baixo** (aparece suavemente quando você inclina a cabeça mais que o ângulo escolhido abaixo do horizonte, e some quando volta a olhar para frente), **Enquanto segura o atalho** (o atalho **Mostrar enquanto segura**, por exemplo um botão do volante), ou os dois. Útil para a câmera da mesa.
 - **Atualizações/s**: quantas vezes por segundo a imagem do painel é atualizada. Quanto menor, mais leve.
 - O rodapé mostra se há um jogo VR conectado, e o status de cada painel aparece no VR.
+- **Fechar o app não tira os painéis**: quem os desenha é a camada, dentro do jogo, então janelas, monitores e câmeras continuam no VR. Páginas web, atalhos personalizados e o recorte que gira com o volante precisam do app aberto. Para esconder tudo, aperte `Ctrl+F12`.
 
 O app fica em português quando o Windows está em português, e em inglês nos outros idiomas. Para forçar um idioma, defina a variável de ambiente `XRWP_LANG` como `pt` ou `en`.
 
@@ -86,11 +87,23 @@ Um perfil é um conjunto próprio de painéis. Use um por jogo, ou vários para 
 
 - **Padrão**: os painéis que você já tinha. É usado quando nenhum outro perfil combina com o jogo.
 - **Novo perfil**: no menu ⋯ ao lado da lista de perfis. Se houver um jogo conectado, o perfil novo pode abrir sozinho com ele, e pode começar como cópia dos painéis atuais.
+- **Copiar um painel para outro perfil**: clique nele com o botão direito na lista de painéis › **Copiar para o perfil**. Vai tudo junto: janela ou câmera, recorte, aparência, tamanho e posição, inclusive a recentralização lembrada. Se o outro perfil já tem esse painel, o app pergunta se é para trocar ou ficar com os dois. Com o jogo aberto, a cópia aparece no mesmo lugar, e não na frente da sua cabeça.
 - **Jogos deste perfil** (menu ⋯): os executáveis dos jogos que escolhem este perfil sozinhos, separados por `;` (por exemplo `iRacingSim64DX11.exe`). O botão **Adicionar o jogo conectado** preenche para você.
 - **Usar em todos os jogos** (menu ⋯): fixa o perfil, ignorando o jogo, até você escolher **Escolher pelo jogo** de novo. O atalho **Próximo perfil** fixa o perfil seguinte, para trocar pelo volante.
 - Com um jogo conectado, o app abre o perfil em uso e marca **Em uso no jogo**. Dá para editar outro perfil também; ele vale na próxima vez que for escolhido.
 - Cada perfil guarda as próprias posições de recentralização.
 - Arquivos: o perfil Padrão continua no `config.ini`; os outros ficam em `%LOCALAPPDATA%\XRWindowPanels\profiles\<nome>.ini`.
+
+### Por que não aparece?
+
+Se nenhum jogo conecta, ou falta um painel no VR, clique em **Por que não aparece?** no rodapé. O app verifica estes pontos e diz o que fazer em cada problema:
+
+- **Instalação**: se a camada está registrada, ligada e completa, e se há um runtime OpenXR ativo.
+- **Outros programas**: se o launcher do Sim-QVFR ou uma variável de ambiente desliga a camada.
+- **O jogo**: se ele está usando OpenXR, se carregou a camada, se iniciou o VR e se usa Direct3D 11 ou 12.
+- **Cada painel**: programa fechado, janela minimizada ou com outro título, câmera em uso, monitor desligado, painéis escondidos com `Ctrl+F12` etc.
+
+A verificação não lê a memória do jogo nem muda nada. **Copiar relatório** copia o resultado como texto, para pedir ajuda numa issue. Ele contém os nomes dos seus painéis e do jogo, então leia antes de publicar.
 
 ## Atalhos no jogo
 

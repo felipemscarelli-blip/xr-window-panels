@@ -22,6 +22,7 @@ struct PanelConfig {
   std::wstring windowTitle;  // case-insensitive substring of the window title (optional)
   std::wstring processName;  // executable name, e.g. "chrome.exe" (optional)
   bool enabled = true;
+  bool keepPlace = false;    // copied from another profile: shares the other panels' anchor when it shows up mid-game
   std::wstring monitor;      // monitor device name (e.g. \\.\DISPLAY1): captures the whole monitor
   int windowKind = 0;       // 0 any, 1 overlay (no title bar / always on top), 2 normal window
   bool showCursor = false;   // draw the mouse cursor when it is over the window
